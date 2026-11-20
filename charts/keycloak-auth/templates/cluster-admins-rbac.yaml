@@ -1,3 +1,13 @@
+{{- /* One ClusterRoleBinding: the IdP-managed Group subject (created and
+     maintained by the Keycloak groups-claim sync at login) plus direct
+     User subjects as exceptions. The Group itself is never a release
+     manifest — a rendered Group would be helm-deleted on uninstall and
+     would fight the IdP-written membership on upgrade. */ -}}
+{{- $group := .Values.clusterAdmins.group }}
+{{- $users := .Values.clusterAdmins.users | default list }}
+{{- if and (not $group) (not $users) }}
+{{- fail "clusterAdmins: set clusterAdmins.group (e.g. cluster-admins) or provide at least one clusterAdmins.users entry — the ClusterRoleBinding requires at least one subject" }}
+{{- end }}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
@@ -9,6 +19,13 @@ roleRef:
   kind: ClusterRole
   name: cluster-admin
 subjects:
+  {{- with $group }}
   - apiGroup: rbac.authorization.k8s.io
     kind: Group
-    name: cluster-admins
+    name: {{ . }}
+  {{- end }}
+  {{- range $users }}
+  - apiGroup: rbac.authorization.k8s.io
+    kind: User
+    name: {{ . }}
+  {{- end }}

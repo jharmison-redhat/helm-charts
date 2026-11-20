@@ -81,16 +81,17 @@ class RenderTests(ChartFixture):
         # The kubeadmin-removal, OAuth IdP, and logout-redirect surfaces are
         # all opt-in: no hook Jobs, no ServiceAccounts, no Roles.
         for kind in ("Job", "ServiceAccount", "Role", "RoleBinding",
-                     "ClusterRole"):
+                     "ClusterRole", "Group"):
             self.assertNotIn(kind, by_kind)
         # The platform OAuth object always exists on OpenShift, so the chart
         # must never render it as a release-owned manifest — configured or
         # not.
         self.assertNotIn("OAuth", by_kind)
-        # The chart's always-on surface: the cluster-admins Group binding
+        # The chart's always-on surface: the cluster-admins ClusterRoleBinding
         # (chart-prefixed so it cannot collide with the platform's own
-        # bootstrap binding; the Group it targets is deliberately
-        # unprefixed — OAuth group-mapping target).
+        # bootstrap binding). The Group subject it targets is
+        # IdP-managed — the groups-claim sync creates and populates it at
+        # login, so no Group object renders.
         binding = self.pick(by_kind, "ClusterRoleBinding",
                             "keycloak-auth-cluster-admins")
         self.assertEqual(binding["roleRef"]["name"], "cluster-admin")
@@ -99,6 +100,27 @@ class RenderTests(ChartFixture):
             "kind": "Group",
             "name": "cluster-admins",
         }])
+
+    def test_cluster_admins_subjects_render_from_values(self):
+        # User subjects are direct exceptions on the same binding, alongside
+        # (or instead of) the IdP-managed Group subject.
+        values = {"clusterAdmins": {"group": "my-admins",
+                                    "users": ["alice", "bob"]}}
+        by_kind = self.by_kind(self.render(values))
+        self.assertNotIn("Group", by_kind)
+        binding = self.pick(by_kind, "ClusterRoleBinding",
+                            "keycloak-auth-cluster-admins")
+        self.assertEqual(binding["subjects"], [
+            {"apiGroup": "rbac.authorization.k8s.io",
+             "kind": "Group",
+             "name": "my-admins"},
+            {"apiGroup": "rbac.authorization.k8s.io",
+             "kind": "User",
+             "name": "alice"},
+            {"apiGroup": "rbac.authorization.k8s.io",
+             "kind": "User",
+             "name": "bob"},
+        ])
 
     def test_opt_in_and_configured_surfaces_render(self):
         # The kubeadmin-removal surface is opt-in only: the removal grant is

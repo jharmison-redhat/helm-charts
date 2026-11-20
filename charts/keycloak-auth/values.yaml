@@ -63,8 +63,15 @@ logoutRedirect:
 ingressCA: ""
 
 clusterAdmins:
-  users:
-    - admin
+  # OpenShift Group granted cluster-admin through the chart's
+  # ClusterRoleBinding subject list. The keycloak chart's groups map
+  # supplies the group and its memberships, and the groups-claim sync
+  # creates the Group at login — no username syncing between the charts.
+  # Set empty to drop the Group subject.
+  group: cluster-admins
+  # Direct User subjects — exceptions for users who are not members of
+  # the group above
+  users: []
 
 # Default false: deleting the kubeadmin Secret is irreversible — Helm
 # rollback/uninstall does not recreate it, and this chart cannot verify that

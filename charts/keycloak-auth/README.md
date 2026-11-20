@@ -3,9 +3,9 @@ keycloak-auth
 
 A chart to configure OpenShift authentication against a Keycloak instance deployed by the Red Hat Build of Keycloak
 operator. It configures the platform's cluster-scoped OAuth object with an `OpenID` identity provider, manages the
-`openid-client-secret` Secret in `openshift-config`, sets up a `cluster-admins` Group with a ClusterRoleBinding, wires
-the web console's logout redirect so a console logout ends the Keycloak SSO session, and can remove the `kubeadmin`
-Secret when explicitly opted in.
+`openid-client-secret` Secret in `openshift-config`, grants cluster-admin to the `cluster-admins` OpenShift Group plus
+optional direct users through a ClusterRoleBinding, wires the web console's logout redirect so a console logout ends
+the Keycloak SSO session, and can remove the `kubeadmin` Secret when explicitly opted in.
 
 This chart has no user-facing chart dependencies and renders standalone, with its hook-script payloads delivered from
 the repository's `common` library chart (no values surface). It is designed to be consumed alongside the `keycloak`
@@ -32,7 +32,9 @@ The chart performs the following:
   other identity providers (see OAuth configuration below)
 - Creates the `openid-client-secret` Secret in the `openshift-config` namespace from values (`global.oidc.secret` is
   required — no default is provided)
-- Creates a `cluster-admins` Group bound to the `cluster-admin` ClusterRole
+- Renders a ClusterRoleBinding granting `cluster-admin` to the `clusterAdmins` Group subject (default `cluster-admins`,
+  created and maintained by the Keycloak groups-claim sync at login — the chart never renders the Group object) plus
+  direct User subjects from `clusterAdmins.users` (see Cluster-admin binding below)
 - Removes the `kubeadmin` Secret via a Job that runs as a Helm `post-install,post-upgrade` hook (recreated on re-runs
   via `before-hook-creation`); disabled by default — opt in with `removeKubeAdmin: true` only after exercising a
   replacement administrator login (see `removeKubeAdmin` under Values)
@@ -55,8 +57,8 @@ keycloak:
   name: keycloak
 
 clusterAdmins:
-  users:
-    - admin
+  group: cluster-admins
+  users: []
 
 removeKubeAdmin: false
 ```
@@ -88,7 +90,11 @@ Real defaults live in `values.yaml` and are overridable by the consumer. Notable
 - `ingressCA` — optional CA bundle; when set, the `router-ca` ConfigMap is rendered and the identity provider uses it —
   only needed when the identity provider's TLS is issued by private enterprise PKI (a CA that is neither publicly
   trusted nor the cluster's own, whose CA the OAuth server already trusts)
-- `clusterAdmins.users` — usernames added to the `cluster-admins` Group (default: `[admin]`)
+- `clusterAdmins.group` — the OpenShift Group granted cluster-admin through the chart's ClusterRoleBinding (default:
+  `cluster-admins`; set empty to drop the Group subject). The keycloak chart's groups map supplies the group and its
+  memberships, and the groups-claim sync creates the Group at login — no username syncing between the charts
+- `clusterAdmins.users` — direct User subjects on the ClusterRoleBinding, as exceptions for users who are not members
+  of the group (default: `[]`)
 - `removeKubeAdmin` — set to `true` to remove the kubeadmin Secret (default: `false`)
 
 Secrets are never defaulted: the OIDC client secret must be provided through values.
@@ -120,6 +126,28 @@ The identity provider entry contains no secret material — the client secret is
 `openid-client-secret` Secret this chart creates. Verifying that a replacement administrator can log in through the
 configured identity provider remains the operator's responsibility; the presence of the identity provider entry is not
 proof that anyone can authenticate.
+
+Cluster-admin binding
+---------------------
+
+The default cluster-admin path is groups-based: put users in the `cluster-admins` group in the keycloak chart's
+`groups` map (with `users.<name>.groups` or `generated.groups` memberships), and the Keycloak `groups` claim sync
+creates and populates the OpenShift Group `cluster-admins` at login. The chart's ClusterRoleBinding targets that Group
+(`clusterAdmins.group`) — no usernames are synced between the charts, and the Group object itself is never a release
+manifest: the IdP owns its creation and membership, so a rendered Group would be helm-deleted on uninstall and would
+fight the IdP-written membership on upgrade.
+
+`clusterAdmins.users` renders direct User subjects as exceptions — users who need cluster-admin without being members
+of the IdP-managed group. `clusterAdmins.group` set empty drops the Group subject, leaving a User-only binding; at
+least one subject (Group or User) must remain, or the render fails.
+
+Uninstall contract: the ClusterRoleBinding is removed with the release, so cluster-admin privileges end immediately;
+the IdP-created Group persists with its memberships, and the IdP re-creates it at the next login. Upgrade: a release
+that rendered the Group as a manifest has it deleted by helm on upgrade, and the IdP re-creates it with synced
+memberships at the first login afterwards — cluster-admin access through group membership is unavailable between the
+upgrade and that first subsequent login (direct `clusterAdmins.users` subjects are unaffected). The default aligns
+with the keycloak chart's group name convention: a realm group named `cluster-admins` is purely conventional, not
+chart-linked.
 
 Console logout redirect
 -----------------------
@@ -162,9 +190,10 @@ Kubeadmin removal
 
 The `kubeadmin` Secret is the break-glass administrator credential created by the OpenShift installer. Deleting it is
 irreversible: Helm rollback and `helm uninstall` do not recreate it, and this chart does not verify that a replacement
-administrator login works — configured resources (the OAuth identity provider, the `cluster-admins` Group, or anything
-else this chart manages) are not proof that anyone can authenticate. Before setting `removeKubeAdmin: true`, log in as a
-replacement administrator and confirm that access works. The removal Job deletes only the `kubeadmin` Secret in
+administrator login works — configured resources (the OAuth identity provider, the `cluster-admins` ClusterRoleBinding
+against the IdP-created Group, or anything else this chart manages) are not proof that anyone can authenticate. Before
+setting `removeKubeAdmin: true`, log in as a replacement administrator and confirm that access works. The removal Job
+deletes only the `kubeadmin` Secret in
 `kube-system` with a delete-only Role; a successful run means the API accepted the deletion request, not that a login
 was verified. This hook runs in `kube-system`, which is PSA-privileged and bypasses SCC assignment — so unlike the
 release-namespace hook Jobs, it carries no restricted-pod securityContext and runs as the image's default user by
