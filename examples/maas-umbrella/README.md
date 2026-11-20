@@ -93,6 +93,12 @@ openid-client-secret Secret. The realm name and client ID are structural in the 
 name), so `global.oidc.realm`/`global.oidc.clientId` must match them — a mismatch silently points the issuer at a realm
 that was never imported.
 
+Identity flows through groups: `realms.sso.groups` in `values.yaml` defines the realm groups (including
+`cluster-admins`), per-user memberships render into the Keycloak `groups` claim, the groups-claim sync populates the
+OpenShift Group at login, and keycloak-auth's ClusterRoleBinding grants cluster-admin to that Group — admin user
+access needs no username syncing between the charts (see the keycloak and keycloak-auth chart READMEs for the full
+model).
+
 Gateway hostnames are derived from two independent `global` conventions: the keycloak chart consumes
 `global.wildcardDomain`, while `openshift-ai` derives its Gateway hostnames from `global.cluster.{name,baseDomain}`.
 `values.yaml` sets both, and they must be kept consistent — a custom `wildcardDomain`-only override leaves

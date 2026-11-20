@@ -37,14 +37,24 @@ keycloak:
 
   realms:
     sso:
-      admin:
-        username: admin
-        password: <admin-password>
+      # Explicit realm groups — the only group source in the keycloak
+      # chart. `cluster-admins` aligns with keycloak-auth's default Group
+      # subject: the groups-claim sync populates the OpenShift Group at
+      # login, granting cluster-admin through keycloak-auth's binding
+      groups:
+        user: {}
+        cluster-admins: {}
       generated:
         prefix: user
         count: 5
         password: <user-password>
-      groupsFromRoles: true
+        groups:
+          - user
+      users:
+        admin:
+          password: <admin-password>
+          groups:
+            - cluster-admins
       clients:
         ocp-idp:
           secret: "{{ .Values.global.oidc.secret }}"
@@ -88,9 +98,9 @@ openshift-ai:
           captureUser: false
 
 keycloak-auth:
-  clusterAdmins:
-    users:
-      - admin
+  # cluster-admin flows through the Group subject (default `cluster-admins`,
+  # populated by the groups-claim sync at login — see the realms.sso.groups
+  # comment above); no username syncing between the charts
   # Keep the kubeadmin Secret unless deliberately opting in after an
   # exercised replacement administrator login — removal is irreversible and
   # Helm rollback/uninstall does not recreate it.
