@@ -6,9 +6,10 @@ access grants, and the keycloak subchart pins namespace keycloak on every
 resource so they co-locate inside the RHBK OperatorGroup's watch scope.
 
 Render tests copy the umbrella and the real keycloak chart into a temp dir,
-stub the three subchart dependencies locally (postgres-cluster nested inside
-keycloak is a bare stub), and run ``helm template``. No real API or network
-is contacted.
+stub the subchart dependencies locally (postgres-cluster nested inside
+keycloak is a bare stub; the common library nested inside keycloak is the
+real chart, which supplies its hook-payload named templates), and run
+``helm template``. No real API or network is contacted.
 """
 
 import os
@@ -53,6 +54,12 @@ class UmbrellaFixture(unittest.TestCase):
             KEYCLOAK, keycloak, dirs_exist_ok=True,
             ignore=shutil.ignore_patterns("charts", "Chart.lock"))
         self.stub_chart(os.path.join(keycloak, "charts", "postgres-cluster"))
+        # The keycloak chart is hook-carrying and vendors the real common
+        # library chart (its hook-preamble payload is a named template)
+        shutil.copytree(
+            os.path.join(REPO_ROOT, "charts", "common"),
+            os.path.join(keycloak, "charts", "common"),
+            dirs_exist_ok=True)
 
         for name in ("keycloak-auth", "openshift-ai"):
             self.stub_chart(os.path.join(subcharts, name))
