@@ -55,7 +55,7 @@ ROUTER_DEFAULT_CERT = "router-cert"
 API_SECRET_NAME = "openshift-api"
 
 OVERRIDE_ARGS = [
-    "--dns01-recursive-nameservers=9.9.9.9:53,1.1.1.1:53",
+    "--dns01-recursive-nameservers=1.1.1.1:53,9.9.9.9:53",
     "--dns01-recursive-nameservers-only",
     "--enable-certificate-owner-ref=false",
 ]
@@ -150,6 +150,19 @@ class DefaultRenderTests(ChartFixture):
             self.assertNotIn("IngressController", by_kind)
             self.assertNotIn("APIServer", by_kind)
             self.assertNotIn("CertManager", by_kind)
+
+    def test_converge_args_render_from_values_default(self):
+        # The converge payload's overrideArgs render from
+        # operatorConfig.dns01RecursiveNameservers (quad-1 first, quad-9
+        # backup in the default), with the recursive-only and
+        # owner-reference flags kept — every listed resolver must serve the
+        # DNS01 record (entries are requirements, not failover).
+        cm = self.pick(self.by_kind(self.render()),
+                       "ConfigMap", "converge-cert-manager-config")
+        payload = json.loads(cm["data"]["cert-manager-args.json"])
+        self.assertEqual(
+            payload,
+            {"spec": {"controllerConfig": {"overrideArgs": OVERRIDE_ARGS}}})
 
 
 class ManagedSurfaceTests(ChartFixture):

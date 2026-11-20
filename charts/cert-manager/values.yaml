@@ -13,6 +13,16 @@ operatorConfig:
   # cluster singleton (and its CRD) to exist before failing; the Job's
   # activeDeadlineSeconds covers this plus headroom
   waitTimeoutSeconds: 120
+  # host:port DNS resolvers the cert-manager controller checks DNS01
+  # propagation against (rendered into --dns01-recursive-nameservers).
+  # The controller queries EVERY resolver in the list and requires the
+  # record to be present on all of them — a second entry is an additional
+  # requirement, not a failover backup — so every listed resolver must
+  # actually serve the zone's records. Overriding the list replaces the
+  # default; an empty or missing list fails the render.
+  dns01RecursiveNameservers:
+    - 1.1.1.1:53
+    - 9.9.9.9:53
 
 ca:
   enabled: true

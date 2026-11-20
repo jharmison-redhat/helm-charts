@@ -3,6 +3,15 @@ preamble, and the desired overrideArgs payload the script merges into the
 operator-created CertManager singleton. The payload carries exactly the
 fields this chart configures on the CR — nothing else is compared or
 patched */ -}}
+{{- /* The resolver list is render-validated: cert-manager queries every
+listed resolver and requires the DNS01 record on all of them, so an empty
+or missing list (which would also silently drop the flag) fails the render
+with an actionable message instead of converging the operator into a
+self-check that can never pass */ -}}
+{{- $resolvers := .Values.operatorConfig.dns01RecursiveNameservers }}
+{{- if or (not (kindIs "slice" $resolvers)) (not $resolvers) }}
+{{- fail "operatorConfig.dns01RecursiveNameservers must be a non-empty list of host:port DNS resolvers (e.g. ['1.1.1.1:53', '9.9.9.9:53']): the cert-manager DNS01 self-check queries EVERY listed resolver, so each entry must serve the zone's records — entries in the list are requirements, not failover backups" }}
+{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -19,7 +28,7 @@ data:
   applies to the CA-family and nlb Secrets */}}
   cert-manager-args.json: |-
     {{- dict "spec" (dict "controllerConfig" (dict "overrideArgs" (list
-        "--dns01-recursive-nameservers=9.9.9.9:53,1.1.1.1:53"
+        (printf "--dns01-recursive-nameservers=%s" (join "," $resolvers))
         "--dns01-recursive-nameservers-only"
         "--enable-certificate-owner-ref=false")))
         | toJson | nindent 4 }}

@@ -61,11 +61,14 @@ Instead, a `converge-cert-manager` hook Job (post-install,post-upgrade) waits bo
 operator-created object, then converges the one spec field this chart configures, by value:
 
 - `spec.controllerConfig.overrideArgs` is set to exactly:
-  - `--dns01-recursive-nameservers=9.9.9.9:53,1.1.1.1:53` plus `--dns01-recursive-nameservers-only`. Red Hat documents
-    that DNS01 propagation checks against the cluster's own DNS fail when the public zone (e.g. `example.com` on
-    Route53) overlaps the cluster's private hosted zone — the private zone shadows the public records, so cert-manager
-    never sees its own TXT records. Checking propagation through public recursive resolvers instead makes DNS01 work on
-    such clusters, which is why the chart sets the override unconditionally.
+  - `--dns01-recursive-nameservers=<list>` (from `operatorConfig.dns01RecursiveNameservers`, default `1.1.1.1:53` and
+    `9.9.9.9:53`) plus `--dns01-recursive-nameservers-only`. Red Hat documents that DNS01 propagation checks against the
+    cluster's own DNS fail when the public zone (e.g. `example.com` on Route53) overlaps the cluster's private hosted
+    zone — the private zone shadows the public records, so cert-manager never sees its own TXT records. Checking
+    propagation through public recursive resolvers instead makes DNS01 work on such clusters, which is why the chart
+    sets the override unconditionally. The list is conjunction semantics: the controller queries EVERY listed resolver
+    and requires the record on all of them — a second entry is an additional requirement, not a failover backup — so
+    every listed resolver must actually serve the zone's records. An empty or missing list fails the render.
   - `--enable-certificate-owner-ref=false`. Certificate Secrets are created by cert-manager, not by Helm, so the only
     deletion path when a Certificate resource is removed (e.g. at `helm uninstall`) is the owner reference cascading the
     Secret. Keeping the flag explicitly off — which matches the upstream default at cert-manager 1.20 — makes the
