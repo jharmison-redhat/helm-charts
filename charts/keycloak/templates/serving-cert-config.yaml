@@ -1,0 +1,17 @@
+{{- /* Delivers the serving-cert hook surface's scripts and the shared
+conditional-write preamble; the hook Jobs and the RBAC surface they run
+under render alongside */ -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: serving-cert-config
+  namespace: keycloak
+  labels:
+    {{- include "keycloak.labels" . | nindent 4 }}
+data:
+  hook-preamble.sh: |-
+    {{- include "common.hook-preamble" . | nindent 4 }}
+  serving-cert-set.sh: |-
+    {{- .Files.Get "files/serving-cert-set.sh" | nindent 4 }}
+  serving-cert-remove.sh: |-
+    {{- .Files.Get "files/serving-cert-remove.sh" | nindent 4 }}

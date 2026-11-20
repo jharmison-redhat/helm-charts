@@ -117,6 +117,281 @@ message instead.
 {{- end -}}
 
 {{/*
+The chart-rendered standard client-scope set: the scopes the conventional
+realm default set (acr, basic, email, groups, profile, roles,
+service_account, web-origins) references, carrying standard mapper shapes
+per upstream Keycloak 26.2 (services/src/main/java/org/keycloak/protocol/oidc/OIDCLoginProtocolFactory.java
+and the mapper classes it wires). The profile scope renders the four
+load-bearing mappers of upstream's 14-mapper set (username, given name,
+family name, full name); every other scope renders upstream's full mapper
+set. The RHBK operator's import path creates
+NO built-in client scopes, so without these definitions every conventional
+defaultClientScopes entry but `groups` would silently drop and strip the
+claims it carries (preferred_username, email, sub). The `groups` scope is
+the chart's own group-membership claim scope, not an upstream scope.
+Consumer clientScopes of the same name win — the chart fills only the
+names the consumer does not define. Rendered as a JSON array.
+*/}}
+{{- define "keycloak.standardClientScopes" -}}
+{{- list
+  (dict
+    "name" "groups"
+    "description" "Group membership claim for OpenShift groups sync"
+    "protocol" "openid-connect"
+    "attributes" (dict
+      "display.on.consent.screen" "false"
+      "include.in.token.scope" "false")
+    "protocolMappers" (list (dict
+      "name" "groups"
+      "protocol" "openid-connect"
+      "protocolMapper" "oidc-group-membership-mapper"
+      "consentRequired" false
+      "config" (dict
+        "claim.name" "groups"
+        "full.path" "false"
+        "multivalued" "true"
+        "access.token.claim" "true"
+        "id.token.claim" "true"
+        "userinfo.token.claim" "true"
+        "introspection.token.claim" "true"))))
+  (dict
+    "name" "profile"
+    "description" "OpenID Connect built-in scope: profile"
+    "protocol" "openid-connect"
+    "attributes" (dict
+      "display.on.consent.screen" "true"
+      "include.in.token.scope" "true")
+    "protocolMappers" (list
+      (dict
+        "name" "username"
+        "protocol" "openid-connect"
+        "protocolMapper" "oidc-usermodel-attribute-mapper"
+        "consentRequired" false
+        "config" (dict
+          "user.attribute" "username"
+          "claim.name" "preferred_username"
+          "jsonType.label" "String"
+          "access.token.claim" "true"
+          "id.token.claim" "true"
+          "userinfo.token.claim" "true"
+          "introspection.token.claim" "true"))
+      (dict
+        "name" "given name"
+        "protocol" "openid-connect"
+        "protocolMapper" "oidc-usermodel-attribute-mapper"
+        "consentRequired" false
+        "config" (dict
+          "user.attribute" "firstName"
+          "claim.name" "given_name"
+          "jsonType.label" "String"
+          "access.token.claim" "true"
+          "id.token.claim" "true"
+          "userinfo.token.claim" "true"
+          "introspection.token.claim" "true"))
+      (dict
+        "name" "family name"
+        "protocol" "openid-connect"
+        "protocolMapper" "oidc-usermodel-attribute-mapper"
+        "consentRequired" false
+        "config" (dict
+          "user.attribute" "lastName"
+          "claim.name" "family_name"
+          "jsonType.label" "String"
+          "access.token.claim" "true"
+          "id.token.claim" "true"
+          "userinfo.token.claim" "true"
+          "introspection.token.claim" "true"))
+      (dict
+        "name" "full name"
+        "protocol" "openid-connect"
+        "protocolMapper" "oidc-full-name-mapper"
+        "consentRequired" false
+        "config" (dict
+          "access.token.claim" "true"
+          "id.token.claim" "true"
+          "userinfo.token.claim" "true"
+          "introspection.token.claim" "true"))))
+  (dict
+    "name" "email"
+    "description" "OpenID Connect built-in scope: email"
+    "protocol" "openid-connect"
+    "attributes" (dict
+      "display.on.consent.screen" "true"
+      "include.in.token.scope" "true")
+    "protocolMappers" (list
+      (dict
+        "name" "email"
+        "protocol" "openid-connect"
+        "protocolMapper" "oidc-usermodel-attribute-mapper"
+        "consentRequired" false
+        "config" (dict
+          "user.attribute" "email"
+          "claim.name" "email"
+          "jsonType.label" "String"
+          "access.token.claim" "true"
+          "id.token.claim" "true"
+          "userinfo.token.claim" "true"
+          "introspection.token.claim" "true"))
+      (dict
+        "name" "email verified"
+        "protocol" "openid-connect"
+        "protocolMapper" "oidc-usermodel-property-mapper"
+        "consentRequired" false
+        "config" (dict
+          "user.attribute" "emailVerified"
+          "claim.name" "email_verified"
+          "jsonType.label" "boolean"
+          "access.token.claim" "true"
+          "id.token.claim" "true"
+          "userinfo.token.claim" "true"
+          "introspection.token.claim" "true"))))
+  (dict
+    "name" "basic"
+    "description" "OpenID Connect scope for add all basic claims to the token"
+    "protocol" "openid-connect"
+    "attributes" (dict
+      "display.on.consent.screen" "false"
+      "include.in.token.scope" "false")
+    "protocolMappers" (list
+      (dict
+        "name" "auth_time"
+        "protocol" "openid-connect"
+        "protocolMapper" "oidc-usersessionmodel-note-mapper"
+        "consentRequired" false
+        "config" (dict
+          "user.session.note" "AUTH_TIME"
+          "claim.name" "auth_time"
+          "jsonType.label" "long"
+          "access.token.claim" "true"
+          "id.token.claim" "true"
+          "introspection.token.claim" "true"))
+      (dict
+        "name" "sub"
+        "protocol" "openid-connect"
+        "protocolMapper" "oidc-sub-mapper"
+        "consentRequired" false
+        "config" (dict
+          "access.token.claim" "true"
+          "introspection.token.claim" "true"))))
+  (dict
+    "name" "acr"
+    "description" "OpenID Connect scope for add acr (authentication context class reference) to the token"
+    "protocol" "openid-connect"
+    "attributes" (dict
+      "display.on.consent.screen" "false"
+      "include.in.token.scope" "false")
+    "protocolMappers" (list (dict
+      "name" "acr loa level"
+      "protocol" "openid-connect"
+      "protocolMapper" "oidc-acr-mapper"
+      "consentRequired" false
+      "config" (dict
+        "access.token.claim" "true"
+        "id.token.claim" "true"
+        "introspection.token.claim" "true"))))
+  (dict
+    "name" "roles"
+    "description" "OpenID Connect scope for add user roles to the access token"
+    "protocol" "openid-connect"
+    "attributes" (dict
+      "display.on.consent.screen" "true"
+      "include.in.token.scope" "false")
+    "protocolMappers" (list
+      (dict
+        "name" "realm roles"
+        "protocol" "openid-connect"
+        "protocolMapper" "oidc-usermodel-realm-role-mapper"
+        "consentRequired" false
+        "config" (dict
+          "user.attribute" "foo"
+          "claim.name" "realm_access.roles"
+          "jsonType.label" "String"
+          "multivalued" "true"
+          "access.token.claim" "true"
+          "introspection.token.claim" "true"))
+      (dict
+        "name" "client roles"
+        "protocol" "openid-connect"
+        "protocolMapper" "oidc-usermodel-client-role-mapper"
+        "consentRequired" false
+        "config" (dict
+          "user.attribute" "foo"
+          "claim.name" "resource_access.${client_id}.roles"
+          "jsonType.label" "String"
+          "multivalued" "true"
+          "access.token.claim" "true"
+          "introspection.token.claim" "true"))
+      (dict
+        "name" "audience resolve"
+        "protocol" "openid-connect"
+        "protocolMapper" "oidc-audience-resolve-mapper"
+        "consentRequired" false
+        "config" (dict
+          "access.token.claim" "true"
+          "introspection.token.claim" "true"))))
+  (dict
+    "name" "service_account"
+    "description" "Specific scope for a client enabled for service accounts"
+    "protocol" "openid-connect"
+    "attributes" (dict
+      "display.on.consent.screen" "false"
+      "include.in.token.scope" "false")
+    "protocolMappers" (list
+      (dict
+        "name" "Client ID"
+        "protocol" "openid-connect"
+        "protocolMapper" "oidc-usersessionmodel-note-mapper"
+        "consentRequired" false
+        "config" (dict
+          "user.session.note" "clientId"
+          "claim.name" "client_id"
+          "jsonType.label" "String"
+          "access.token.claim" "true"
+          "id.token.claim" "true"
+          "introspection.token.claim" "true"))
+      (dict
+        "name" "Client Host"
+        "protocol" "openid-connect"
+        "protocolMapper" "oidc-usersessionmodel-note-mapper"
+        "consentRequired" false
+        "config" (dict
+          "user.session.note" "clientHost"
+          "claim.name" "clientHost"
+          "jsonType.label" "String"
+          "access.token.claim" "true"
+          "id.token.claim" "true"
+          "introspection.token.claim" "true"))
+      (dict
+        "name" "Client IP Address"
+        "protocol" "openid-connect"
+        "protocolMapper" "oidc-usersessionmodel-note-mapper"
+        "consentRequired" false
+        "config" (dict
+          "user.session.note" "clientAddress"
+          "claim.name" "clientAddress"
+          "jsonType.label" "String"
+          "access.token.claim" "true"
+          "id.token.claim" "true"
+          "introspection.token.claim" "true"))))
+  (dict
+    "name" "web-origins"
+    "description" "OpenID Connect scope for add allowed web origins to the access token"
+    "protocol" "openid-connect"
+    "attributes" (dict
+      "display.on.consent.screen" "false"
+      "include.in.token.scope" "false")
+    "protocolMappers" (list (dict
+      "name" "allowed web origins"
+      "protocol" "openid-connect"
+      "protocolMapper" "oidc-allowed-origins-mapper"
+      "consentRequired" false
+      "config" (dict
+        "access.token.claim" "true"
+        "introspection.token.claim" "true"))))
+| toJson -}}
+{{- end -}}
+
+{{/*
 Full name of the postgres-cluster dependency's Cluster, replicating the
 postgres-cluster chart's fullname derivation against the dependency's values
 (subchart templates cannot be invoked with a subchart context). This is the

@@ -1,0 +1,46 @@
+{{- /* The RHBK operator creates the Keycloak Service at instance reconcile —
+the chart never renders it as a release manifest (a rendered copy would
+fight the operator's spec ownership and SSA-apply an invalid portless
+Service on fresh installs) — so this post-install/post-upgrade hook Job
+waits bounded for the operator-created Service, then merge-patches the
+service-ca serving-certificate annotation the Keycloak CR's
+spec.http.tlsSecret relies on */ -}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: serving-cert-set
+  namespace: keycloak
+  labels:
+    {{- include "keycloak.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  backoffLimit: 4
+  # Outlasts the in-script bounded wait (plus headroom) so the script's own
+  # timeout diagnostics fire before the Job controller kills the pod
+  activeDeadlineSeconds: 180
+  template:
+    spec:
+      serviceAccountName: serving-cert
+      restartPolicy: Never
+      containers:
+      - name: serving-cert-set
+        image: {{ .Values.global.toolsImage }}
+        imagePullPolicy: IfNotPresent
+        env:
+        - name: SERVICE_NAME
+          value: {{ include "keycloak.name" . }}-service
+        - name: SERVING_CERT_SECRET_NAME
+          value: {{ include "keycloak.name" . }}-internal-tls
+        command: ["/mnt/serving-cert-set.sh"]
+        securityContext:
+          {{- include "common.hook-security-context" . | nindent 10 }}
+        volumeMounts:
+        - name: serving-cert-config
+          mountPath: /mnt
+      volumes:
+      - name: serving-cert-config
+        configMap:
+          name: serving-cert-config
+          defaultMode: 493

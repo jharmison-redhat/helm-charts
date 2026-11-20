@@ -15,10 +15,11 @@ ignored. The release namespace is free — every template pins `namespace: keycl
 works, and `helm install <name> charts/keycloak -n keycloak` remains the natural choice. The namespace comes into
 existence through the operator install (the `install-operators` chart ensures it).
 
-The chart declares an OCI dependency on the published `postgres-cluster` chart of this repository
-(`oci://ghcr.io/jharmison-redhat/helm-charts`), pinned `>=0.1.0 <0.2.0`, aliased to `postgres` (which moves the values
-key — see below), and condition-gated. Run `helm dependency build` before installing, or set `postgres.enabled: false`
-and supply external `db:` overrides.
+The chart declares OCI dependencies on published charts of this repository
+(`oci://ghcr.io/jharmison-redhat/helm-charts`): the `common` library chart (pinned `>=0.1.0 <0.2.0`), which supplies the
+shared hook-script preamble payload for the serving-certificate hook surface (see below), and the `postgres-cluster`
+chart, pinned `>=0.1.0 <0.2.0`, aliased to `postgres` (which moves the values key — see below) and condition-gated. Run
+`helm dependency build` before installing, or set `postgres.enabled: false` and supply external `db:` overrides.
 
 This chart is designed to be consumed alongside the `keycloak-auth` chart (which configures OpenShift authentication
 against the deployed Keycloak instance): an umbrella consumer composes both and provides the OIDC values once under
@@ -30,13 +31,17 @@ Usage
 The chart performs the following:
 
 - Deploys a `Keycloak` custom resource backed by PostgreSQL, wired by convention to the dependency's Cluster (see the
-  `keycloak.pg.fullname` helper in `templates/_helpers.tpl`)
+  `keycloak.pg.fullname` helper in `templates/_helpers.tpl`), carrying `spec.proxy.headers: xforwarded` so the issuer
+  URL derives from the reencrypt Route's forwarded host rather than the container port
 - Deploys a CloudNativePG `Cluster` through the `postgres-cluster` chart dependency (aliased to `postgres`, gated by
   `postgres.enabled`, default `true`); with it disabled, the database connection must be overridden with the `db` values
   (host, database, credentialsSecret — all required)
 - Renders a `KeycloakRealmImport` per entry in the `realms` map, with per-realm clients, generated and explicit users,
-  explicit realm groups with per-user memberships, and `clientScopes` passthrough. The `groups` client scope carrying
-  the group-membership claim mapper renders unconditionally (a consumer-defined scope named `groups` replaces it)
+  explicit realm groups with per-user memberships, and `clientScopes` passthrough. The chart renders the standard realm
+  client-scope set (`groups`, `profile`, `email`, `basic`, `acr`, `roles`, `service_account`, `web-origins`) with its
+  standard Keycloak 26.2 mapper set, filling only the names the consumer does not define (see Identity model below)
+- Runs the `serving-cert` conditional-write hook surface, which sets the service-ca serving-certificate annotation on
+  the operator-created `Service` (see Serving certificate below)
 - Wires the client side of OpenShift console single logout (see `oidcLogoutRedirect` under Single logout below)
 - Exposes Keycloak through a reencrypt `Route` at `<name>.<wildcardDomain>`
 
@@ -85,6 +90,8 @@ Real defaults live in `values.yaml` and are overridable by the consumer. Notable
 
 - `global.wildcardDomain` — wildcard domain under which Keycloak is exposed (`<name>.<wildcardDomain>`; default:
   `apps.cluster.example.com`)
+- `global.toolsImage` — image for the serving-cert hook Jobs (the shared tools image; must carry the `oc` CLI; default:
+  the in-cluster OpenShift registry's `openshift/tools:latest`)
 - `global.oidc` — single-source OIDC settings shared with the `keycloak-auth` chart through global propagation; `realm`
   must match a `realms` map key and `clientId` must match a client name within it (defaults: `sso`, `ocp-idp`, empty
   secret). Setting `realm` to a name with no matching `realms` entry makes the issuer point at a realm that was never
@@ -108,10 +115,10 @@ Real defaults live in `values.yaml` and are overridable by the consumer. Notable
   logout below)
 
 Secrets are never defaulted: realm user passwords and realm client secrets must be provided through values. Render
-validation requires a password for every realm user: explicit users carry a `password` or `credentials`, while
-generated users take only `generated.password` — required when `generated.count > 0`, with no per-generated-user
-credentials override. A realm that would import passwordless fails the render. Render validation also fails on group
-references (`generated.groups`, `users.<name>.groups`) that the realm's `groups` map does not define.
+validation requires a password for every realm user: explicit users carry a `password` or `credentials`, while generated
+users take only `generated.password` — required when `generated.count > 0`, with no per-generated-user credentials
+override. A realm that would import passwordless fails the render. Render validation also fails on group references
+(`generated.groups`, `users.<name>.groups`) that the realm's `groups` map does not define.
 
 Identity model
 --------------
@@ -122,26 +129,36 @@ groups (the map key is the group name; the value is an optional GroupRepresentat
 explicit users through `users.<name>.groups` — render the memberships. Nothing is invented by defaults: a group that a
 user references must exist in the map, or the render fails.
 
+The chart renders the standard realm client scopes — `groups`, `profile`, `email`, `basic`, `acr`, `roles`,
+`service_account`, and `web-origins` — carrying standard mapper shapes per upstream Keycloak 26.2
+(`OIDCLoginProtocolFactory`): the `profile` scope renders the four load-bearing mappers of upstream's 14-mapper set
+(username, given name, family name, full name), and every other scope renders upstream's full mapper set. This is
+because the operator's `KeycloakRealmImport` path creates no built-in client scopes: without these definitions, every
+conventional `defaultClientScopes` entry but `groups` would silently drop from realm imports and strip the claims it
+carries (`preferred_username`, `email`, `sub`). A consumer
+`clientScopes` passthrough entry of the same name wins: the chart fills only the scope names the consumer does not
+define.
+
 The chart-rendered `groups` client scope carries an `oidc-group-membership-mapper` producing a multivalued bare group
 name claim (`full.path: false`, no leading slash) in the access token, ID token, userinfo, and introspection responses.
-The scope is a default client scope, so a consumer requesting only `openid` still receives the claim: the client
-matched by `global.oidc.realm`/`global.oidc.clientId` automatically carries `groups` in its `defaultClientScopes`
-(appended when absent), and a matched client with no `defaultClientScopes` list renders the conventional realm default
-set (`acr`, `basic`, `email`, `groups`, `profile`, `roles`, `service_account`, `web-origins` — mirroring Keycloak's
-realm defaults) rather than a bare list, because an explicit list replaces the realm's default scope assignment. A
-consumer overriding that list owns its contents. A consumer-defined client scope named `groups` suppresses the chart's
-rendered scope entirely.
+The scopes are default client scopes, so a consumer requesting only `openid` still receives the claims: the client
+matched by `global.oidc.realm`/`global.oidc.clientId` renders a `defaultClientScopes` list that is the UNION of the
+consumer's list (if any) and the conventional realm default set (`acr`, `basic`, `email`, `groups`, `profile`, `roles`,
+`service_account`, `web-origins`) — consumer entries win on name collision, and the conventional entries the consumer
+omitted are appended — so the OpenShift-facing client always carries the full standard claim surface. Every scope that
+set references exists in the realm: the chart renders the standard scopes, or a consumer passthrough replaced one by
+name. A matched client with no `defaultClientScopes` list renders the conventional set; non-matched clients render their
+list verbatim.
 
 On OpenShift, the `groups` claim syncs at login: the platform OAuth server creates Group objects for unknown claim
 values, prunes memberships the claim no longer carries for IdP-managed groups, and uses `mappingMethod: claim`. Group
-names pass verbatim, so the keycloak-auth chart's default Group subject `cluster-admins` aligns with a group of the
-same name in the `groups` map — a purely conventional alignment, not a chart-linked one. Put a user in
-`cluster-admins` in the keycloak chart and that user lands as cluster-admin once synced; no username syncing across
-charts is required.
+names pass verbatim, so the keycloak-auth chart's default Group subject `cluster-admins` aligns with a group of the same
+name in the `groups` map — a purely conventional alignment, not a chart-linked one. Put a user in `cluster-admins` in
+the keycloak chart and that user lands as cluster-admin once synced; no username syncing across charts is required.
 
-Existing realms pick none of this up on upgrade: `KeycloakRealmImport` imports are create-only — the import Job does
-not re-run for a changed custom resource, so the whole realm body (users, groups, client scopes) is fresh-install-only.
-A realm that already exists needs realm recreation (or manual configuration through the Keycloak admin API, using the
+Existing realms pick none of this up on upgrade: `KeycloakRealmImport` imports are create-only — the import Job does not
+re-run for a changed custom resource, so the whole realm body (users, groups, client scopes) is fresh-install-only. A
+realm that already exists needs realm recreation (or manual configuration through the Keycloak admin API, using the
 operator's master-realm bootstrap admin credentials) to gain the groups claim.
 
 Single logout
@@ -171,11 +188,44 @@ create-only (see Identity model above): fresh installs get the attribute automat
 needs a one-time manual client-attributes patch through the Keycloak admin API (using the operator's master-realm
 bootstrap admin credentials) or realm recreation.
 
+Serving certificate
+-------------------
+
+The Keycloak CR mounts its TLS serving certificate from `spec.http.tlsSecret` (`<name>-internal-tls`), and the
+certificate itself is provisioned by the platform's service-ca controller — which manages the Secret named by the
+`service.beta.openshift.io/serving-cert-secret-name` annotation on the `Service` the Red Hat Build of Keycloak operator
+creates for the instance. That Service is operator-owned: the chart never renders it as a release manifest (a rendered
+metadata-only copy would server-side-apply an invalid portless Service on fresh installs and fight the operator's spec
+ownership), and never creates or deletes it.
+
+Instead, a `serving-cert-set` hook Job (post-install,post-upgrade) waits bounded (120s in-script, with the Job's active
+deadline covering the wait plus headroom) for the operator-created `Service/<name>-service` in the `keycloak` namespace,
+then merge-patches ONLY the serving-certificate annotation through a read-modify-write carrying the live
+`metadata.resourceVersion` (a concurrent modification is rejected with HTTP 409 and retried): an absent annotation is
+set to `<name>-internal-tls` with a proof annotation (`keycloak/proof`) recording the set; an annotation carrying a
+foreign value stops the hook loudly instead of overwriting it; the chart's own value is a no-op. The Service spec is
+never touched. Two operator behaviors are expected but not yet proven on a live cluster, and live validation must
+confirm both: the RHBK operator preserving the foreign serving-certificate annotation across its Service reconciles
+(the hook sets the annotation once and never re-applies it), and the first Keycloak pod wave crash-looping until the
+annotation and the service-ca Secret land, then recovering through the operator's reconciles. If either does not hold,
+this hook surface needs revisiting before the chart publishes.
+
+The hook runs as the `serving-cert` ServiceAccount with resourceName-scoped grants only: get/patch on exactly
+`Service/<name>-service` in the `keycloak` namespace. There is no create verb — the Job waits for the operator to create
+the Service, it never creates one.
+
+**Uninstall contract:** a `serving-cert-remove` pre-delete hook Job walks the annotation back only under proof — only
+when the proof annotation records that this chart set it does the hook remove the serving-certificate annotation (which
+makes service-ca stop managing and delete the serving-certificate Secret) and clear the proof; a Service without the
+proof annotation is left exactly as it is, and the Service itself is never deleted. Removing the annotation while the
+Keycloak CR still exists (pre-delete hooks run before the release manifests are deleted) can surface a transient TLS
+error on the instance until the CR itself is removed with the release; nothing persists after uninstall.
+
 Upgrades
 --------
 
-Realms upgraded from a release that managed roles keep their previously imported realm roles — nothing removes them,
-and they are inert for the `groups` claim because no role mapper exists. The role-management value surfaces (`roles`,
+Realms upgraded from a release that managed roles keep their previously imported realm roles — nothing removes them, and
+they are inert for the `groups` claim because no role mapper exists. The role-management value surfaces (`roles`,
 per-user `realmRoles`, the `realm.admin` block, `defaultRoles`) no longer render; realm recreation is the way to drop
 the stale roles. The `groups` claim itself also requires realm recreation on an existing deployment, because the
 KeycloakRealmImport is create-only (see Identity model above).

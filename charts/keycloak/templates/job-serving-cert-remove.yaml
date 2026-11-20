@@ -1,0 +1,42 @@
+{{- /* Walks back the serving-certificate annotation the serving-cert hook
+set on the operator-created Service, so the platform's service-ca
+controller stops managing the serving-certificate Secret when the release
+is uninstalled. The Service itself is operator-owned and never deleted —
+the hook modifies only the annotations this chart can prove it set (see
+files/serving-cert-remove.sh) */ -}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: serving-cert-remove
+  namespace: keycloak
+  labels:
+    {{- include "keycloak.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-delete
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  backoffLimit: 4
+  template:
+    spec:
+      serviceAccountName: serving-cert
+      restartPolicy: Never
+      containers:
+      - name: serving-cert-remove
+        image: {{ .Values.global.toolsImage }}
+        imagePullPolicy: IfNotPresent
+        env:
+        - name: SERVICE_NAME
+          value: {{ include "keycloak.name" . }}-service
+        - name: SERVING_CERT_SECRET_NAME
+          value: {{ include "keycloak.name" . }}-internal-tls
+        command: ["/mnt/serving-cert-remove.sh"]
+        securityContext:
+          {{- include "common.hook-security-context" . | nindent 10 }}
+        volumeMounts:
+        - name: serving-cert-config
+          mountPath: /mnt
+      volumes:
+      - name: serving-cert-config
+        configMap:
+          name: serving-cert-config
+          defaultMode: 493

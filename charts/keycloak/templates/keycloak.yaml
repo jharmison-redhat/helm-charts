@@ -39,6 +39,12 @@ spec:
     tlsSecret: {{ include "keycloak.name" . }}-internal-tls
   ingress:
     enabled: false
+  # The instance serves HTTPS behind the reencrypt Route only, so the
+  # issuer URL must derive from the Route's forwarded host instead of the
+  # container port (spec.proxyHeaders is not a CRD field — the field path
+  # is spec.proxy.headers)
+  proxy:
+    headers: xforwarded
   instances: {{ .Values.replicas }}
   transaction:
     xaEnabled: true

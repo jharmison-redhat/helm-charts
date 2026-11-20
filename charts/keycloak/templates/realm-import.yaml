@@ -30,43 +30,24 @@ spec:
     ssoSessionIdleTimeout: {{ $realm.ssoSessionIdleTimeout | default 1800 }}
     ssoSessionMaxLifespan: {{ $realm.ssoSessionMaxLifespan | default 36000 }}
     offlineSessionIdleTimeout: {{ $realm.offlineSessionIdleTimeout | default 2592000 }}
-    {{- /* The groups client scope renders unconditionally unless the
-         consumer defines their own scope named `groups` (which suppresses
-         the chart's rendering). It carries the group-membership mapper so
-         real realm-group memberships flow into the `groups` claim.
-         include.in.token.scope false keeps the scope out of the token's
-         scope list; the claim itself flows because the scope is a default
-         client scope (the consumer requests only `openid`). */ -}}
+    {{- /* The chart renders the standard realm client-scope set (groups,
+         profile, email, basic, acr, roles, service_account, web-origins,
+         each with its standard Keycloak 26.2 mapper set — the operator's
+         import path creates no built-in scopes) and fills only the names
+         the consumer's clientScopes passthrough does not already define:
+         consumer scopes win on name collision. */ -}}
     {{- $realmScopes := $realm.clientScopes | default list }}
-    {{- $renderedScopes := $realmScopes }}
-    {{- $consumerGroupsScope := false }}
+    {{- $consumerScopeNames := list }}
     {{- range $scope := $realmScopes }}
-      {{- if eq (index $scope "name") "groups" }}
-        {{- $consumerGroupsScope = true }}
+      {{- $consumerScopeNames = append $consumerScopeNames (index $scope "name") }}
+    {{- end }}
+    {{- $chartScopes := list }}
+    {{- range $scope := include "keycloak.standardClientScopes" $ | fromJsonArray }}
+      {{- if not (has (index $scope "name") $consumerScopeNames) }}
+        {{- $chartScopes = append $chartScopes $scope }}
       {{- end }}
     {{- end }}
-    {{- if not $consumerGroupsScope }}
-      {{- $renderedScopes = concat $renderedScopes (list (dict
-          "name" "groups"
-          "description" "Group membership claim for OpenShift groups sync"
-          "protocol" "openid-connect"
-          "attributes" (dict
-            "display.on.consent.screen" "false"
-            "include.in.token.scope" "false")
-          "protocolMappers" (list (dict
-            "name" "groups"
-            "protocol" "openid-connect"
-            "protocolMapper" "oidc-group-membership-mapper"
-            "consentRequired" false
-            "config" (dict
-              "claim.name" "groups"
-              "full.path" "false"
-              "multivalued" "true"
-              "access.token.claim" "true"
-              "id.token.claim" "true"
-              "userinfo.token.claim" "true"
-              "introspection.token.claim" "true"))))) }}
-    {{- end }}
+    {{- $renderedScopes := concat $realmScopes $chartScopes }}
     {{- with $renderedScopes }}
     clientScopes:
       {{- toYaml . | nindent 6 }}
@@ -124,21 +105,28 @@ spec:
         {{- end }}
         {{- /* The client matched by global.oidc must carry the `groups`
              default client scope for the claim to reach OpenShift (the IdP
-             requests only `openid`). An explicit defaultClientScopes list
-             replaces the realm's default scope assignment, so a matched
-             client with no list renders the conventional realm default set
-             rather than a bare groups-only list — a bare list would strip
-             the basic/profile/email claims. An explicit list (including an
-             empty one) is taken verbatim with `groups` appended when
-             absent; consumers overriding the list own its contents. */ -}}
+             requests only `openid`). Its rendered `defaultClientScopes` is
+             the UNION of the consumer's list and the conventional realm
+             default set — consumer entries win on name collision, and the
+             conventional entries the consumer omitted are appended — so
+             the OpenShift-facing client always carries the full standard
+             claim surface, and every referenced scope exists because the
+             chart renders the standard scope set (or the consumer's
+             passthrough replaced it by name). A matched client with no
+             list renders the conventional set. Non-matched clients render
+             their list verbatim. */ -}}
+        {{- $conventionalScopes := list "acr" "basic" "email" "groups" "profile"
+                                        "roles" "service_account" "web-origins" }}
         {{- if and (eq $name $oidc.realm) (eq $cid $oidc.clientId) }}
           {{- $defaultScopes := $client.defaultClientScopes }}
           {{- if kindIs "invalid" $defaultScopes }}
-            {{- $defaultScopes = list "acr" "basic" "email" "groups" "profile"
-                                      "roles" "service_account" "web-origins" }}
-          {{- end }}
-          {{- if not (has "groups" $defaultScopes) }}
-            {{- $defaultScopes = concat $defaultScopes (list "groups") }}
+            {{- $defaultScopes = $conventionalScopes }}
+          {{- else }}
+            {{- range $scopeName := $conventionalScopes }}
+              {{- if not (has $scopeName $defaultScopes) }}
+                {{- $defaultScopes = append $defaultScopes $scopeName }}
+              {{- end }}
+            {{- end }}
           {{- end }}
         defaultClientScopes:
           {{- toYaml $defaultScopes | nindent 10 }}

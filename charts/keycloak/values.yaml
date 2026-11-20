@@ -3,6 +3,10 @@ global:
   # (<name>.<wildcardDomain>)
   wildcardDomain: apps.cluster.example.com
 
+  # Image for the hook Jobs (the serving-cert conditional-write surface,
+  # below); the shared tools image must carry the oc CLI
+  toolsImage: image-registry.openshift-image-registry.svc:5000/openshift/tools:latest
+
   # Single-source OIDC settings shared with the keycloak-auth chart through
   # global propagation. realm must match a `realms` map key below and
   # clientId must match a client name within it — the realm map key and
@@ -114,12 +118,17 @@ realms: {}
 #        redirectUris:
 #          - "*"
 #        # defaultClientScopes is only special for the client matched by
-#        # global.oidc.realm/global.oidc.clientId: an explicit list replaces
-#        # the realm's default scope assignment — the chart appends `groups`
-#        # when absent and renders the conventional realm default set (acr,
-#        # basic, email, groups, profile, roles, service_account,
-#        # web-origins) when the client defines no list; a consumer
-#        # overriding the list owns its contents
+#        # global.oidc.realm/global.oidc.clientId: the rendered list is the
+#        # UNION of your entries and the conventional realm default set
+#        # (acr, basic, email, groups, profile, roles, service_account,
+#        # web-origins) — your entries win on name collision, and the
+#        # conventional entries you omit are appended — so the
+#        # OpenShift-facing client always carries the full standard claim
+#        # surface. Every scope the conventional set names exists in the
+#        # realm: the chart renders the standard scopes with their
+#        # standard Keycloak mapper set, and a clientScopes passthrough
+#        # entry of the same name replaces the chart's rendering. A
+#        # non-matched client's list renders verbatim
 #        defaultClientScopes:
 #          - acr
 #          - basic
@@ -129,9 +138,12 @@ realms: {}
 #          - roles
 #          - service_account
 #          - web-origins
-#    # Explicit clientScopes passthrough — a representative subset of the
-#    # conventional default client scopes above. A scope named `groups`
-#    # defined here replaces the chart's rendered groups claim scope
+#    # Explicit clientScopes passthrough — the representative basic scope
+#    # below shows the shape. The chart renders the standard realm scopes
+#    # (groups, profile, email, basic, acr, roles, service_account,
+#    # web-origins) with their standard Keycloak mapper set; a passthrough
+#    # entry of the same name replaces the chart's rendering of that scope
+#    # (including `groups`, the chart's group-membership claim scope)
 #    clientScopes:
 #      - name: basic
 #        description: OpenID Connect scope for add all basic claims to the token
