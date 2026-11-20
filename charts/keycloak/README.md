@@ -34,8 +34,9 @@ The chart performs the following:
 - Deploys a CloudNativePG `Cluster` through the `postgres-cluster` chart dependency (aliased to `postgres`, gated by
   `postgres.enabled`, default `true`); with it disabled, the database connection must be overridden with the `db` values
   (host, database, credentialsSecret — all required)
-- Renders a `KeycloakRealmImport` per entry in the `realms` map, with per-realm clients, roles, generated and explicit
-  users, groups (explicit list or generated from roles), and `clientScopes` passthrough
+- Renders a `KeycloakRealmImport` per entry in the `realms` map, with per-realm clients, generated and explicit users,
+  explicit realm groups with per-user memberships, and `clientScopes` passthrough. The `groups` client scope carrying
+  the group-membership claim mapper renders unconditionally (a consumer-defined scope named `groups` replaces it)
 - Wires the client side of OpenShift console single logout (see `oidcLogoutRedirect` under Single logout below)
 - Exposes Keycloak through a reencrypt `Route` at `<name>.<wildcardDomain>`
 
@@ -56,24 +57,25 @@ postgres:
 
 realms:
   sso:
-    admin:
-      username: admin
-      password: <admin-password>
+    groups:
+      user: {}
+      cluster-admins: {}
     generated:
       prefix: user
       count: 5
       password: <user-password>
-    groupsFromRoles: true
+      groups:
+        - user
+    users:
+      admin:
+        password: <admin-password>
+        groups:
+          - cluster-admins
     clients:
       ocp-idp:
         # Client entry string values may reference global.oidc.* via a
         # template string
         secret: "{{ .Values.global.oidc.secret }}"
-    clientScopes:
-      # See values.yaml for a representative example, including the groups
-      # claim mapper (oidc-usermodel-realm-role-mapper)
-      - name: groups
-        protocol: openid-connect
 ```
 
 Values
@@ -98,16 +100,49 @@ Real defaults live in `values.yaml` and are overridable by the consumer. Notable
   convention the `db` block defaults rely on
 - `db.host` / `db.database` / `db.credentialsSecret` — external database overrides used when the `postgres` dependency
   is disabled (all three are then required; by default they derive from the dependency's cluster)
-- `realms` — map of realm definitions (see the commented example for clients, roles, users, groups, and representative
-  `clientScopes` including the groups claim mapper). Client entry string values may reference `global.oidc.*` via a
-  template string, rendered through tpl by the chart; realm map keys and client names stay literal
+- `realms` — map of realm definitions (see the commented example for clients, users, groups, and a representative
+  `clientScopes` passthrough). Client entry string values may reference `global.oidc.*` via a template string, rendered
+  through tpl by the chart; realm map keys and client names stay literal
 - `oidcLogoutRedirect.enabled` — adds the `post.logout.redirect.uris` client attribute (pointing at the web console) to
   the client named by `global.oidc.clientId` in the realm named by `global.oidc.realm` (default: `true`; see Single
   logout below)
 
-Secrets are never defaulted: realm admin/user passwords and realm client secrets must be provided through values. The
-realm admin password is required at render time, as is the generated-users password when `generated.count > 0`. A realm
-definition without an `admin` block renders without an admin user.
+Secrets are never defaulted: realm user passwords and realm client secrets must be provided through values. Render
+validation requires a password for every realm user: explicit users carry a `password` or `credentials`, while
+generated users take only `generated.password` — required when `generated.count > 0`, with no per-generated-user
+credentials override. A realm that would import passwordless fails the render. Render validation also fails on group
+references (`generated.groups`, `users.<name>.groups`) that the realm's `groups` map does not define.
+
+Identity model
+--------------
+
+The chart manages no roles. Groups are the explicit entrypoint: the realm's `groups` map renders real Keycloak realm
+groups (the map key is the group name; the value is an optional GroupRepresentation passthrough such as `attributes` or
+`subGroups`), and per-user `groups` lists — on generated users through `generated.groups` (default `[user]`) and on
+explicit users through `users.<name>.groups` — render the memberships. Nothing is invented by defaults: a group that a
+user references must exist in the map, or the render fails.
+
+The chart-rendered `groups` client scope carries an `oidc-group-membership-mapper` producing a multivalued bare group
+name claim (`full.path: false`, no leading slash) in the access token, ID token, userinfo, and introspection responses.
+The scope is a default client scope, so a consumer requesting only `openid` still receives the claim: the client
+matched by `global.oidc.realm`/`global.oidc.clientId` automatically carries `groups` in its `defaultClientScopes`
+(appended when absent), and a matched client with no `defaultClientScopes` list renders the conventional realm default
+set (`acr`, `basic`, `email`, `groups`, `profile`, `roles`, `service_account`, `web-origins` — mirroring Keycloak's
+realm defaults) rather than a bare list, because an explicit list replaces the realm's default scope assignment. A
+consumer overriding that list owns its contents. A consumer-defined client scope named `groups` suppresses the chart's
+rendered scope entirely.
+
+On OpenShift, the `groups` claim syncs at login: the platform OAuth server creates Group objects for unknown claim
+values, prunes memberships the claim no longer carries for IdP-managed groups, and uses `mappingMethod: claim`. Group
+names pass verbatim, so the keycloak-auth chart's default Group subject `cluster-admins` aligns with a group of the
+same name in the `groups` map — a purely conventional alignment, not a chart-linked one. Put a user in
+`cluster-admins` in the keycloak chart and that user lands as cluster-admin once synced; no username syncing across
+charts is required.
+
+Existing realms pick none of this up on upgrade: `KeycloakRealmImport` imports are create-only — the import Job does
+not re-run for a changed custom resource, so the whole realm body (users, groups, client scopes) is fresh-install-only.
+A realm that already exists needs realm recreation (or manual configuration through the Keycloak admin API, using the
+operator's master-realm bootstrap admin credentials) to gain the groups claim.
 
 Single logout
 -------------
@@ -131,13 +166,23 @@ restricted. Both this chart and `keycloak-auth` derive the console host from the
 parallel knob to keep in sync. Setting the attribute key explicitly on the client in `realms` overrides the injection,
 and `oidcLogoutRedirect.enabled: false` suppresses it.
 
-Existing realms do not pick the attribute up on upgrade: `KeycloakRealmImport` imports are create-only, and the import
-Job does not re-run for a changed custom resource — fresh installs get the attribute automatically, but a realm that
-already exists needs a one-time manual client-attributes patch through the Keycloak admin API (using the operator's
-master-realm bootstrap admin credentials) or realm recreation.
+Existing realms do not pick the attribute up on upgrade — like the rest of the realm body, client attributes are
+create-only (see Identity model above): fresh installs get the attribute automatically, but a realm that already exists
+needs a one-time manual client-attributes patch through the Keycloak admin API (using the operator's master-realm
+bootstrap admin credentials) or realm recreation.
 
 Upgrades
 --------
+
+Realms upgraded from a release that managed roles keep their previously imported realm roles — nothing removes them,
+and they are inert for the `groups` claim because no role mapper exists. The role-management value surfaces (`roles`,
+per-user `realmRoles`, the `realm.admin` block, `defaultRoles`) no longer render; realm recreation is the way to drop
+the stale roles. The `groups` claim itself also requires realm recreation on an existing deployment, because the
+KeycloakRealmImport is create-only (see Identity model above).
+
+Render validation fails on upgrade for realms whose users reference groups the `groups` map does not define, or whose
+users carry no `password`/`credentials` — resolve the values before re-running the upgrade; a failed render leaves the
+release untouched.
 
 On a chart version bump, Helm 4's server-side apply can reject the upgrade with a field-manager conflict against the Red
 Hat Build of Keycloak operator: the operator claims the release's bookkeeping labels (`app.kubernetes.io/version`,

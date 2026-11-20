@@ -72,34 +72,38 @@ db: {}
 #  credentialsSecret: keycloak-db-credentials
 
 # Map of realm definitions — one KeycloakRealmImport is rendered per entry.
-# realmAdmin/user passwords and realm client secrets are never defaulted;
-# they must be provided through values.
+# User passwords and realm client secrets are never defaulted; they must be
+# provided through values. Render validation fails on users without a
+# password (or credentials) and on group references the realm's groups map
+# does not define.
 realms: {}
 #  sso:
 #    registrationAllowed: false
+#    # Explicit realm groups — the only group source; nothing is invented
+#    # by defaults. Map key is the group name; the value is an optional
+#    # GroupRepresentation passthrough (e.g. attributes, subGroups)
+#    groups:
+#      user: {}
+#      cluster-admins: {}
 #    # Generate users user1..userN with the given password (REQUIRED when
-#    # generated.count > 0)
+#    # generated.count > 0) and the memberships below (default: [user] —
+#    # every named group must exist in the groups map; set to [] for no
+#    # memberships)
 #    generated:
 #      prefix: user
 #      count: 5
 #      password: changeme
-#    # Generate one group per role (plus `admins`) — set to false to supply
-#    # `groups` explicitly instead
-#    groupsFromRoles: true
-#    # One realm role per entry; groupsFromRoles also creates one group per
-#    # role name, so `groups` below must reference one of those
-#    roles:
-#      user: {}
+#      groups:
+#        - user
 #    users:
+#      admin:
+#        password: changeme
+#        groups:
+#          - cluster-admins
 #      someuser:
 #        password: changeme
-#        realmRoles:
-#          - user
 #        groups:
 #          - user
-#    admin:
-#      username: admin
-#      password: changeme
 #    clients:
 #      ocp-idp:
 #        # Client entry string values may reference global.oidc.* via a
@@ -109,6 +113,13 @@ realms: {}
 #          keycloak-auth's global.oidc.secret
 #        redirectUris:
 #          - "*"
+#        # defaultClientScopes is only special for the client matched by
+#        # global.oidc.realm/global.oidc.clientId: an explicit list replaces
+#        # the realm's default scope assignment — the chart appends `groups`
+#        # when absent and renders the conventional realm default set (acr,
+#        # basic, email, groups, profile, roles, service_account,
+#        # web-origins) when the client defines no list; a consumer
+#        # overriding the list owns its contents
 #        defaultClientScopes:
 #          - acr
 #          - basic
@@ -118,8 +129,9 @@ realms: {}
 #          - roles
 #          - service_account
 #          - web-origins
-#    # Explicit clientScopes — a representative subset of the default client
-#    # scopes above, including the groups claim mapper
+#    # Explicit clientScopes passthrough — a representative subset of the
+#    # conventional default client scopes above. A scope named `groups`
+#    # defined here replaces the chart's rendered groups claim scope
 #    clientScopes:
 #      - name: basic
 #        description: OpenID Connect scope for add all basic claims to the token
@@ -139,22 +151,3 @@ realms: {}
 #              introspection.token.claim: 'true'
 #              jsonType.label: long
 #              user.session.note: AUTH_TIME
-#      - name: groups
-#        description: ""
-#        protocol: openid-connect
-#        attributes:
-#          display.on.consent.screen: 'true'
-#          include.in.token.scope: 'true'
-#        protocolMappers:
-#          - name: groups
-#            protocol: openid-connect
-#            protocolMapper: oidc-usermodel-realm-role-mapper
-#            consentRequired: false
-#            config:
-#              access.token.claim: 'true'
-#              claim.name: groups
-#              id.token.claim: 'true'
-#              introspection.token.claim: 'true'
-#              jsonType.label: String
-#              multivalued: 'true'
-#              user.attribute: foo

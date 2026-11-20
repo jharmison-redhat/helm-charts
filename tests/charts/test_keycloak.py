@@ -1,7 +1,9 @@
 """Focused tests for the keycloak chart: the default render's contract
 (apiVersion pins, serving-certificate Service annotation, keycloak
 namespace pinning, the default-true boolean contract, and the single-logout
-client-attribute injection), plus the postgres-namespace render guard.
+client-attribute injection), the groups identity model (explicit groups
+map, per-user memberships, the unconditional groups claim scope), and the
+render guards (postgres namespace, dangling group references).
 
 Render tests run the rendered chart through ``helm template`` against a
 local stub of the postgres-cluster dependency (no registry access). No
@@ -40,7 +42,9 @@ class ChartFixture(support.ChartFixture):
         return super().helm_template(values, namespace)
 
     def base_realm(self):
-        return {"clients": {CLIENT: {}}, "users": {USER: {}}}
+        # Fixture users carry passwords so the render-failure paths for
+        # passwordless users are only exercised deliberately
+        return {"clients": {CLIENT: {}}, "users": {USER: {"password": "test-password"}}}
 
     def render_realm(self, realm):
         """Renders a single-realm values set; returns the realm spec of the
@@ -103,6 +107,65 @@ class DefaultRenderTests(ChartFixture):
                           (scope, field))
         self.assertNotIn("fullScopeAllowed", realm["clients"][0])
 
+    def test_identity_model_renders_explicit_groups(self):
+        # The groups map is the only group source; memberships render
+        # per-user (generated users default to [user]); no role management
+        # renders anywhere.
+        realm = {
+            "clients": {CLIENT: {}},
+            "groups": {"user": {},
+                       "cluster-admins": {"attributes": {"tier": "admin"}}},
+            "generated": {"prefix": "user", "count": 2,
+                          "password": "gen-password"},
+            "users": {USER: {"password": "test-password",
+                             "groups": ["cluster-admins"]}},
+        }
+        realm_spec = self.render_realm(realm)
+        self.assertEqual(
+            [g["name"] for g in realm_spec["groups"]],
+            ["cluster-admins", "user"])
+        self.assertEqual(
+            realm_spec["groups"][0]["attributes"], {"tier": "admin"})
+        users = {u["username"]: u for u in realm_spec["users"]}
+        self.assertEqual(users["user1"]["groups"], ["user"])
+        self.assertEqual(users["user2"]["groups"], ["user"])
+        self.assertEqual(users[USER]["groups"], ["cluster-admins"])
+        self.assertNotIn("roles", realm_spec)
+        self.assertNotIn("defaultRoles", realm_spec)
+        for user in realm_spec["users"]:
+            self.assertNotIn("realmRoles", user)
+
+    def test_groups_claim_scope_and_client_wiring(self):
+        # The groups client scope carrying the group-membership mapper
+        # renders unconditionally, and the client matched by
+        # global.oidc.realm/clientId (which defines no defaultClientScopes)
+        # renders the conventional realm default set including groups. The
+        # realm is named sso to match global.oidc.realm and exercise the
+        # client match.
+        realm = {
+            "clients": {"ocp-idp": {}},
+            "groups": {"user": {}},
+            "generated": {"count": 1, "password": "gen-password"},
+        }
+        docs = self.render({"realms": {"sso": realm}})
+        realm_spec = next(d["spec"]["realm"] for d in docs
+                          if d["kind"] == "KeycloakRealmImport"
+                          and d["metadata"]["name"] == "sso")
+        scope = next(s for s in realm_spec["clientScopes"]
+                     if s["name"] == "groups")
+        mapper = scope["protocolMappers"][0]
+        self.assertEqual(mapper["protocolMapper"],
+                         "oidc-group-membership-mapper")
+        self.assertEqual(mapper["config"]["claim.name"], "groups")
+        self.assertEqual(mapper["config"]["full.path"], "false")
+        self.assertEqual(scope["attributes"]["include.in.token.scope"],
+                         "false")
+        client = next(c for c in realm_spec["clients"]
+                      if c["clientId"] == "ocp-idp")
+        self.assertEqual(client["defaultClientScopes"],
+                         ["acr", "basic", "email", "groups", "profile",
+                          "roles", "service_account", "web-origins"])
+
     def test_matching_client_receives_logout_redirect_attribute(self):
         # The single-logout client-attribute injection: the client named by
         # global.oidc.clientId rendering in the realm named by
@@ -125,3 +188,17 @@ class PostgresNamespaceGuardTests(ChartFixture):
     def test_foreign_postgres_namespace_fails_render(self):
         self.render_failure(
             {"postgres": {"enabled": True, "namespace": "database"}})
+
+
+class IdentityValidationGuardTests(ChartFixture):
+    """The identity contract is render-enforced: a user referencing a group
+    the realm's groups map does not define fails the render."""
+
+    def test_dangling_group_reference_fails_render(self):
+        realm = {
+            "clients": {CLIENT: {}},
+            "groups": {"user": {}},
+            "users": {USER: {"password": "test-password",
+                             "groups": ["cluster-admins"]}},
+        }
+        self.render_failure({"realms": {"test": realm}})

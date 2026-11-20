@@ -76,6 +76,47 @@ true
 {{- end -}}
 
 {{/*
+Render-time validation for a realm's identity surface. The groups map is
+the only group source, so every membership reference (generated.groups,
+users.*.groups) must name a group in it, and every realm user must carry
+a password: explicit users a `password` or `credentials`, generated users
+`generated.password` when `generated.count > 0`. The groups map must be
+the name-keyed map shape. A realm that would import with a dangling group
+reference or a passwordless user fails the render with an actionable
+message instead.
+*/}}
+{{- define "keycloak.realm.validate" -}}
+{{- $name := .name }}
+{{- $realm := .realm }}
+{{- $generated := $realm.generated | default dict }}
+{{- $generatedGroups := .generatedGroups }}
+{{- $groups := $realm.groups | default dict }}
+{{- if not (kindIs "map" $groups) }}
+{{- fail (printf "realm %s: groups must be a name-keyed map (groups.<name>: {optional GroupRepresentation}) — the old list format is no longer supported; convert each list entry to a map key of its group name" $name) }}
+{{- end }}
+{{- if gt (int ($generated.count | default 0)) 0 }}
+{{- if not $generated.password }}
+{{- fail (printf "realm %s: generated.password is required when generated.count > 0" $name) }}
+{{- end }}
+{{- range $gname := $generatedGroups }}
+{{- if not (hasKey $groups $gname) }}
+{{- fail (printf "realm %s: generated users reference group %q, which the realm's groups map does not define — add groups.%s to the realm, or set generated.groups: []" $name $gname $gname) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- range $username, $user := ($realm.users | default dict) }}
+{{- if not (or $user.password $user.credentials) }}
+{{- fail (printf "realm %s: user %q has no password or credentials — set users.%s.password (or provide users.%s.credentials)" $name $username $username $username) }}
+{{- end }}
+{{- range $gname := (default list $user.groups) }}
+{{- if not (hasKey $groups $gname) }}
+{{- fail (printf "realm %s: user %q references group %q, which the realm's groups map does not define — add groups.%s to the realm, or remove the membership" $name $username $gname $gname) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end -}}
+
+{{/*
 Full name of the postgres-cluster dependency's Cluster, replicating the
 postgres-cluster chart's fullname derivation against the dependency's values
 (subchart templates cannot be invoked with a subchart context). This is the

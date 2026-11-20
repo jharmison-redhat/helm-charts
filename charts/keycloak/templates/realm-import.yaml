@@ -1,4 +1,10 @@
 {{- range $name, $realm := .Values.realms }}
+{{- $generated := $realm.generated | default dict }}
+{{- $generatedGroups := list "user" }}
+{{- if not (kindIs "invalid" $generated.groups) }}
+{{- $generatedGroups = $generated.groups }}
+{{- end }}
+{{- include "keycloak.realm.validate" (dict "name" $name "realm" $realm "generatedGroups" $generatedGroups) }}
 ---
 apiVersion: k8s.keycloak.org/v2alpha1
 kind: KeycloakRealmImport
@@ -24,7 +30,44 @@ spec:
     ssoSessionIdleTimeout: {{ $realm.ssoSessionIdleTimeout | default 1800 }}
     ssoSessionMaxLifespan: {{ $realm.ssoSessionMaxLifespan | default 36000 }}
     offlineSessionIdleTimeout: {{ $realm.offlineSessionIdleTimeout | default 2592000 }}
-    {{- with $realm.clientScopes }}
+    {{- /* The groups client scope renders unconditionally unless the
+         consumer defines their own scope named `groups` (which suppresses
+         the chart's rendering). It carries the group-membership mapper so
+         real realm-group memberships flow into the `groups` claim.
+         include.in.token.scope false keeps the scope out of the token's
+         scope list; the claim itself flows because the scope is a default
+         client scope (the consumer requests only `openid`). */ -}}
+    {{- $realmScopes := $realm.clientScopes | default list }}
+    {{- $renderedScopes := $realmScopes }}
+    {{- $consumerGroupsScope := false }}
+    {{- range $scope := $realmScopes }}
+      {{- if eq (index $scope "name") "groups" }}
+        {{- $consumerGroupsScope = true }}
+      {{- end }}
+    {{- end }}
+    {{- if not $consumerGroupsScope }}
+      {{- $renderedScopes = concat $renderedScopes (list (dict
+          "name" "groups"
+          "description" "Group membership claim for OpenShift groups sync"
+          "protocol" "openid-connect"
+          "attributes" (dict
+            "display.on.consent.screen" "false"
+            "include.in.token.scope" "false")
+          "protocolMappers" (list (dict
+            "name" "groups"
+            "protocol" "openid-connect"
+            "protocolMapper" "oidc-group-membership-mapper"
+            "consentRequired" false
+            "config" (dict
+              "claim.name" "groups"
+              "full.path" "false"
+              "multivalued" "true"
+              "access.token.claim" "true"
+              "id.token.claim" "true"
+              "userinfo.token.claim" "true"
+              "introspection.token.claim" "true"))))) }}
+    {{- end }}
+    {{- with $renderedScopes }}
     clientScopes:
       {{- toYaml . | nindent 6 }}
     {{- end }}
@@ -79,9 +122,31 @@ spec:
         {{- if not (kindIs "invalid" $client.fullScopeAllowed) }}
         fullScopeAllowed: {{ $client.fullScopeAllowed }}
         {{- end }}
-        {{- with $client.defaultClientScopes }}
+        {{- /* The client matched by global.oidc must carry the `groups`
+             default client scope for the claim to reach OpenShift (the IdP
+             requests only `openid`). An explicit defaultClientScopes list
+             replaces the realm's default scope assignment, so a matched
+             client with no list renders the conventional realm default set
+             rather than a bare groups-only list — a bare list would strip
+             the basic/profile/email claims. An explicit list (including an
+             empty one) is taken verbatim with `groups` appended when
+             absent; consumers overriding the list own its contents. */ -}}
+        {{- if and (eq $name $oidc.realm) (eq $cid $oidc.clientId) }}
+          {{- $defaultScopes := $client.defaultClientScopes }}
+          {{- if kindIs "invalid" $defaultScopes }}
+            {{- $defaultScopes = list "acr" "basic" "email" "groups" "profile"
+                                      "roles" "service_account" "web-origins" }}
+          {{- end }}
+          {{- if not (has "groups" $defaultScopes) }}
+            {{- $defaultScopes = concat $defaultScopes (list "groups") }}
+          {{- end }}
         defaultClientScopes:
-          {{- toYaml . | nindent 10 }}
+          {{- toYaml $defaultScopes | nindent 10 }}
+        {{- else if not (kindIs "invalid" $client.defaultClientScopes) }}
+          {{- with $client.defaultClientScopes }}
+        defaultClientScopes:
+            {{- toYaml . | nindent 10 }}
+          {{- end }}
         {{- end }}
         {{- with $client.optionalClientScopes }}
         optionalClientScopes:
@@ -89,18 +154,7 @@ spec:
         {{- end }}
       {{- end }}
     {{- end }}
-    roles:
-      realm:
-        - name: admin
-          description: Administrator role
-        {{- range $rname, $role := $realm.roles }}
-        - name: {{ $rname }}
-          {{- if $role }}
-          {{- toYaml $role | nindent 10 }}
-          {{- end }}
-        {{- end }}
     users:
-      {{- $generated := $realm.generated | default dict }}
       {{- range $i := until (int ($generated.count | default 0)) }}
       {{- $username := printf "%s%s" ($generated.prefix | default "user") (toString (add 1 $i)) }}
       - username: {{ $username }}
@@ -111,10 +165,12 @@ spec:
         lastName: Demo
         credentials:
           - type: password
-            value: {{ required (printf "realm %s: generated.password is required when generated.count > 0" $name) $generated.password | quote }}
+            value: {{ $generated.password | quote }}
             temporary: false
-        realmRoles:
-          - user
+        {{- with $generatedGroups }}
+        groups:
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
       {{- end }}
       {{- range $username, $user := $realm.users }}
       - username: {{ $username }}
@@ -132,44 +188,21 @@ spec:
             value: {{ $user.password | quote }}
             temporary: false
         {{- end }}
-        {{- with $user.realmRoles }}
-        realmRoles:
-          {{- toYaml . | nindent 10 }}
-        {{- end }}
         {{- with $user.groups }}
         groups:
           {{- toYaml . | nindent 10 }}
         {{- end }}
       {{- end }}
-      {{- with $realm.admin }}
-      - username: {{ .username }}
-        enabled: true
-        emailVerified: true
-        email: {{ .email | default (printf "%s@%s" .username $.Values.emailDomain) }}
-        firstName: {{ .firstName | default (title .username) }}
-        lastName: {{ .lastName | default "Demo" }}
-        credentials:
-          - type: password
-            value: {{ required (printf "realm %s admin password is required" $name) .password | quote }}
-            temporary: false
-        realmRoles:
-          - admin
-          {{- with .realmRoles }}
-          {{- toYaml . | nindent 10 }}
-          {{- end }}
-      {{- end }}
-    {{- if $realm.groups }}
+    {{- /* Groups render only from the explicit groups map — nothing is
+         invented by defaults (the map key is the group name, the value an
+         optional GroupRepresentation passthrough). */ -}}
+    {{- with $realm.groups }}
     groups:
-      {{- toYaml $realm.groups | nindent 6 }}
-    {{- else if $realm.groupsFromRoles }}
-    groups:
-      - name: admins
-      {{- range $rname, $role := $realm.roles }}
-      - name: {{ $rname }}
+      {{- range $gname, $gdef := . }}
+      - name: {{ $gname }}
+        {{- if $gdef }}
+        {{- toYaml $gdef | nindent 8 }}
+        {{- end }}
       {{- end }}
-    {{- end }}
-    {{- with $realm.defaultRoles }}
-    defaultRoles:
-      {{- toYaml . | nindent 6 }}
     {{- end }}
 {{- end }}
