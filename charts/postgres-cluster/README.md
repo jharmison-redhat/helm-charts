@@ -106,6 +106,14 @@ resulting VolumeSnapshots; a future install can restore from them through the ch
 `bootstrap.recovery`). A StorageClass with `reclaimPolicy: Retain` is a prudent safety net, but it is not a supported
 restore path for this chart.
 
+The server-cert Secret (`<fullname>-certificate`, e.g. `keycloak-postgres-certificate`) persists past `helm uninstall`:
+cert-manager adds no owner reference to it (the `--enable-certificate-owner-ref=false` override the `cert-manager` chart
+sets applies to every certificate it issues, this one included), so removing the Certificate does not cascade the Secret
+and it outlives the release. On a same-namespace reinstall, where the certificate surface is enabled, the chart renders
+the placeholder Secret of the same name again and Helm's ownership preflight rejects the install — the persisted Secret
+exists outside the release. Delete the orphan Secret before reinstalling; cert-manager reissues it from the new
+Certificate.
+
 Caveat: upstream does not document the PVC deletion behavior in its manual — it is verified from the operator's issue
 tracker ([#8442](https://github.com/cloudnative-pg/cloudnative-pg/issues/8442),
 [discussion #5253](https://github.com/cloudnative-pg/cloudnative-pg/discussions/5253)) and source

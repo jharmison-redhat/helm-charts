@@ -204,11 +204,9 @@ then merge-patches ONLY the serving-certificate annotation through a read-modify
 `metadata.resourceVersion` (a concurrent modification is rejected with HTTP 409 and retried): an absent annotation is
 set to `<name>-internal-tls` with a proof annotation (`keycloak/proof`) recording the set; an annotation carrying a
 foreign value stops the hook loudly instead of overwriting it; the chart's own value is a no-op. The Service spec is
-never touched. Two operator behaviors are expected but not yet proven on a live cluster, and live validation must
-confirm both: the RHBK operator preserving the foreign serving-certificate annotation across its Service reconciles
-(the hook sets the annotation once and never re-applies it), and the first Keycloak pod wave crash-looping until the
-annotation and the service-ca Secret land, then recovering through the operator's reconciles. If either does not hold,
-this hook surface needs revisiting before the chart publishes.
+never touched. The RHBK operator preserves the foreign serving-certificate annotation across its Service reconciles —
+the hook sets the annotation once and never re-applies it — and the first Keycloak pod wave crash-loops until the
+annotation and the service-ca Secret land, then recovers through the operator's reconciles without manual intervention.
 
 The hook runs as the `serving-cert` ServiceAccount with resourceName-scoped grants only: get/patch on exactly
 `Service/<name>-service` in the `keycloak` namespace. There is no create verb — the Job waits for the operator to create
@@ -229,6 +227,14 @@ they are inert for the `groups` claim because no role mapper exists. The role-ma
 per-user `realmRoles`, the `realm.admin` block, `defaultRoles`) no longer render; realm recreation is the way to drop
 the stale roles. The `groups` claim itself also requires realm recreation on an existing deployment, because the
 KeycloakRealmImport is create-only (see Identity model above).
+
+Recreating a realm gives its users new Keycloak UUIDs, and logins then fail: under `mappingMethod: claim` a User maps
+one identity per provider, and the OpenShift `User` objects created by earlier logins remain mapped to the
+pre-recreation identities (`rhbk:<old-uuid>`) — the new identities (`rhbk:<new-uuid>`) cannot claim their users, and the
+OAuth server rejects login with `cannot be claimed ... already mapped`. Recovery requires deleting the stale `Identity`
+object and clearing the stale entry from the `User`'s identities list — the User keeps the stale reference after the
+Identity is deleted, so deleting the Identity alone does not clear the mapping — after which the next login claims the
+new identity.
 
 Render validation fails on upgrade for realms whose users reference groups the `groups` map does not define, or whose
 users carry no `password`/`credentials` — resolve the values before re-running the upgrade; a failed render leaves the

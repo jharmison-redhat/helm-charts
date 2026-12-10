@@ -244,6 +244,17 @@ including the wildcard label (`*.apps.cluster.example.com` is 5 labels — fine;
 HMAC key must be un-padded base64url. `keyAlgorithm` is deprecated upstream (HS256 is hardcoded) and is omitted from the
 chart's examples.
 
+Stuck ACME challenges
+---------------------
+
+A `Challenge` object's spec is immutable — cert-manager's admission webhook rejects spec changes — so a Challenge whose
+solver references a target that no longer exists (for example a Route53 hosted zone ID replaced when a zone is
+recreated) cannot be corrected in place. The Challenge's finalizer cleanup retries against the missing target forever,
+and the stale Challenge, its Order, and its CertificateRequest objects block clean re-presentation of the certificate.
+Recovery is manual: strip the Challenge's finalizer (a metadata patch is accepted where a spec patch is not), delete the
+Certificate along with its CertificateRequests, Orders, and Challenges, and recreate the Certificate — `helm upgrade`
+re-renders the release's Certificate objects, and a fresh chain issues cleanly.
+
 Managed platform certificates
 -----------------------------
 
@@ -309,6 +320,14 @@ Certificates keep serving after `helm uninstall`, by design:
   and be cascaded away with the Certificate at uninstall. The persistence contract is deterministic for issuance after
   the operator reconcile lands; on a first install followed immediately by an uninstall, verify the Secret survived if
   it matters.
+
+**Reinstall contract:** the owner-reference override above leaves the persisted Secrets owned by no release, and a
+same-namespace reinstall can collide with them. Where the new release renders a Secret of the same name — the concrete
+case is the `postgres-cluster` chart's TLS placeholder Secret (e.g. `keycloak-postgres-certificate` under the keycloak
+chart's dependency) — Helm's ownership preflight rejects the install: the persisted Secret already exists outside the
+release. Delete the orphan Secret first; cert-manager reissues it from the new Certificate. Persisted Secrets the
+release does not render (the serving Secrets such as `router-cert`, the CA family) do not block the install: the
+recreated Certificates reissue into the existing Secret names.
 
 Examples
 --------
