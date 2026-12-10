@@ -343,6 +343,11 @@ class ServingCertSurfaceTests(ChartFixture):
             remove_job["metadata"]["annotations"]["helm.sh/hook"],
             "pre-delete")
         for job in (set_job, remove_job):
+            # Weight -5 runs the serving-cert surface before every weight-0
+            # hook in a multi-chart release, where a failing same-weight hook
+            # sorting earlier aborts the whole hook sequence
+            self.assertEqual(
+                job["metadata"]["annotations"]["helm.sh/hook-weight"], "-5")
             self.assertEqual(job["metadata"]["namespace"], "keycloak")
             self.assertEqual(
                 job["spec"]["template"]["spec"]["serviceAccountName"],
