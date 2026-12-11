@@ -11,6 +11,7 @@ apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: logout-redirect
+  namespace: keycloak
   labels:
     {{- include "keycloak-auth.labels" . | nindent 4 }}
 ---
@@ -44,5 +45,5 @@ roleRef:
 subjects:
 - kind: ServiceAccount
   name: logout-redirect
-  namespace: {{ .Release.Namespace }}
+  namespace: keycloak
 {{- end }}

@@ -27,6 +27,7 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: oauth-idp-config
+  namespace: keycloak
   labels:
     {{- include "keycloak-auth.labels" . | nindent 4 }}
 data:

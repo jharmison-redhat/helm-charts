@@ -4,8 +4,9 @@ opt-in kubeadmin-removal and configured OIDC/logout-redirect surfaces
 render with resourceName-scoped RBAC, and the hook-script smoke set (one
 happy-path run per script plus the chart's fail-closed no-tool check).
 
-Render tests run the chart through ``helm template`` (keycloak-auth has
-no chart dependencies, so no stubs or registry access are needed).
+Render tests run the chart through ``helm template`` with its ``common``
+library dependency staged from the working tree, so no registry access is
+needed.
 State-machine behavior (409 retries, foreign-value STOP, walk-back) is
 proven by live-cluster validation, not fixtures.
 """
@@ -195,6 +196,27 @@ class RenderTests(ChartFixture):
         self.assertEqual(secret["data"]["clientSecret"], raw_secret_b64)
         # The IdP entry carries no secret material.
         self.assertNotIn("test-client-secret", cm["data"]["idp-entry.json"])
+
+        # Hook placement is chart-determined: the IdP and logout-redirect
+        # Jobs and their ServiceAccounts and script ConfigMaps run in the
+        # keycloak namespace — the component home they serve, matching the
+        # keycloak chart's serving-cert pin — never the release namespace.
+        for kind, names in (
+                ("Job", ("oauth-idp-upsert", "oauth-idp-remove",
+                         "logout-redirect-set", "logout-redirect-unset")),
+                ("ServiceAccount", ("oauth-idp", "logout-redirect")),
+                ("ConfigMap", ("oauth-idp-config",
+                               "logout-redirect-config"))):
+            for name in names:
+                doc = self.pick(by_kind, kind, name)
+                self.assertEqual(doc["metadata"]["namespace"], "keycloak")
+        for name in ("oauth-idp", "logout-redirect"):
+            binding = self.pick(by_kind, "ClusterRoleBinding", name)
+            self.assertEqual(binding["subjects"], [{
+                "kind": "ServiceAccount",
+                "name": name,
+                "namespace": "keycloak",
+            }])
 
 
 class FakeOcScriptFixture(ChartFixture, support.FakeOcScriptFixture):

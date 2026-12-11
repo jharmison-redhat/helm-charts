@@ -15,11 +15,14 @@ Standalone consumers set `global.oidc.*` directly: `realm` must match a keycloak
 must match a client name within it, and `keycloak.name` must match the Keycloak CR name.
 
 Install with `-n keycloak` (co-located with the Keycloak stack, matching the `examples/maas-umbrella` composition) or
-any other namespace. The hook Jobs run as non-root — the platform's restricted SCCs assign the namespace's range UID to
-the UID-less hook pods, which carry a restricted-compatible securityContext — so hardened namespaces work (the opt-in
-kubeadmin-removal hook, which runs in `kube-system`, is the exception described under Kubeadmin removal). The chart
-cannot be installed into the `default` namespace: that namespace's configuration assigns no SCC, so the UID-less
-non-root proof falls through to the stock image's root user and the hook pods are rejected.
+any other namespace. Placement is chart-determined, not a property of the release namespace: the hook Jobs, their
+ServiceAccounts, and their script ConfigMaps run in the `keycloak` namespace — the component home they serve, matching
+the keycloak chart's serving-cert pin — and the release namespace is free (no chart object renders into it). The
+`keycloak` namespace must pre-exist — no chart in the flow renders Namespace objects, and it comes into existence
+through the operator install (the `install-operators` chart ensures it). The hook Jobs run as non-root — the platform's
+restricted SCCs assign the `keycloak` namespace's range UID to the UID-less hook
+pods, which carry a restricted-compatible securityContext — so hardened namespaces work (the opt-in kubeadmin-removal
+hook, which runs in `kube-system`, is the exception described under Kubeadmin removal).
 
 Usage
 -----
@@ -196,6 +199,6 @@ setting `removeKubeAdmin: true`, log in as a replacement administrator and confi
 deletes only the `kubeadmin` Secret in
 `kube-system` with a delete-only Role; a successful run means the API accepted the deletion request, not that a login
 was verified. This hook runs in `kube-system`, which is PSA-privileged and bypasses SCC assignment — so unlike the
-release-namespace hook Jobs, it carries no restricted-pod securityContext and runs as the image's default user by
+`keycloak`-namespace hook Jobs, it carries no restricted-pod securityContext and runs as the image's default user by
 design. The hook Job survives `helm uninstall` because hook resources are tracked outside the release manifest; its
 RBAC is ordinary release content and is removed with the release.

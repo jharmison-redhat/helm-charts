@@ -9,6 +9,7 @@ apiVersion: batch/v1
 kind: Job
 metadata:
   name: oauth-idp-upsert
+  namespace: keycloak
   labels:
     {{- include "keycloak-auth.labels" . | nindent 4 }}
   annotations:
