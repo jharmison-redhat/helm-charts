@@ -12,33 +12,74 @@ of nil-pointer.
 {{- end -}}
 
 {{/*
-Full name of the postgres-cluster dependency's Cluster, replicating the
-postgres-cluster chart's fullname derivation against the dependency's values
-(subchart templates cannot be invoked with a subchart context). The default
-bootstrap creates the `app` database with credentials in a `<fullname>-app`
-Secret, which the maas-db bootstrap job reads in managed mode.
+The maasDb wiring selector, membership-validated at every evaluation: an
+unknown value fails the render instead of silently rendering nothing. Returns
+the wiring mode name.
 */}}
-{{- define "openshift-ai.pg.fullname" -}}
-{{- $pg := index .Values "postgres" | default dict -}}
-{{- if $pg.fullnameOverride -}}
-{{- $pg.fullnameOverride | trunc 63 | trimSuffix "-" -}}
-{{- else -}}
-{{- $name := default "postgres-cluster" $pg.nameOverride -}}
-{{- if contains $name .Release.Name -}}
-{{- .Release.Name | trunc 63 | trimSuffix "-" -}}
-{{- else -}}
-{{- printf "%s-%s" .Release.Name $name | trunc 63 | trimSuffix "-" -}}
+{{- define "openshift-ai.maasDb.wiring" -}}
+{{- $maasDb := .Values.maasDb | default dict -}}
+{{- if not (kindIs "map" $maasDb) -}}
+{{- fail (printf "maasDb must be a map (got %s)" (kindOf $maasDb)) -}}
 {{- end -}}
+{{- $w := dig "wiring" "none" $maasDb -}}
+{{- if not (has $w (list "none" "connection" "externalCluster")) -}}
+{{- fail (printf "maasDb.wiring must be one of none, connection, externalCluster (got %v)" $w) -}}
 {{- end -}}
+{{- $w -}}
 {{- end -}}
 
 {{/*
-Chart labels for the MaasTenantConfig hook resources.
+Validates the maasDb block for the gated wiring surfaces: the selected mode's
+fields must be present (an incomplete endpoint or Cluster reference cannot
+wire anything), and the externalCluster wait timeout must bound a Job
+deadline. Filling in both mode blocks is allowed — `wiring` selects the one
+that renders and the other block is inert (README-documented precedence).
 */}}
-{{- define "openshift-ai.tenantConfig.labels" -}}
-app.kubernetes.io/name: openshift-ai
-app.kubernetes.io/instance: {{ .Release.Name }}
-app.kubernetes.io/managed-by: {{ .Release.Service }}
+{{- define "openshift-ai.maasDb.validated" -}}
+{{- $maasDb := .Values.maasDb -}}
+{{- $wiring := include "openshift-ai.maasDb.wiring" . -}}
+{{- if eq $wiring "connection" -}}
+{{- $c := dig "connection" dict $maasDb -}}
+{{- range $f := list "host" "user" "password" "database" "sslmode" -}}
+{{- $v := dig $f "" $c -}}
+{{- if not (kindIs "string" $v) -}}
+{{- fail (printf "maasDb.connection.%s must be a string (got %s)" $f (kindOf $v)) -}}
+{{- end -}}
+{{- if eq (trim $v) "" -}}
+{{- fail (printf "maasDb.connection.%s is required when maasDb.wiring is connection — an incomplete endpoint cannot wire the maas-db-config secret" $f) -}}
+{{- end -}}
+{{- end -}}
+{{- $port := dig "port" nil $c -}}
+{{- if kindIs "invalid" $port -}}
+{{- fail "maasDb.connection.port is required when maasDb.wiring is connection — an incomplete endpoint cannot wire the maas-db-config secret" -}}
+{{- end -}}
+{{- if not (or (kindIs "int" $port) (kindIs "int64" $port) (and (kindIs "float64" $port) (eq $port (mulf (floor $port) 1.0)))) -}}
+{{- fail (printf "maasDb.connection.port must be an integer (got %s)" (kindOf $port)) -}}
+{{- end -}}
+{{- if or (lt (int $port) 1) (gt (int $port) 65535) -}}
+{{- fail (printf "maasDb.connection.port must be between 1 and 65535 (got %v)" $port) -}}
+{{- end -}}
+{{- end -}}
+{{- if eq $wiring "externalCluster" -}}
+{{- $e := dig "externalCluster" dict $maasDb -}}
+{{- range $f := list "namespace" "name" -}}
+{{- $v := dig $f "" $e -}}
+{{- if not (kindIs "string" $v) -}}
+{{- fail (printf "maasDb.externalCluster.%s must be a string (got %s)" $f (kindOf $v)) -}}
+{{- end -}}
+{{- if eq (trim $v) "" -}}
+{{- fail (printf "maasDb.externalCluster.%s is required when maasDb.wiring is externalCluster — an incomplete Cluster reference cannot wire the maas-db-config secret" $f) -}}
+{{- end -}}
+{{- end -}}
+{{- $infra := dig "infraNamespace" "" $maasDb -}}
+{{- if not (kindIs "string" $infra) -}}
+{{- fail (printf "maasDb.infraNamespace must be a string (got %s)" (kindOf $infra)) -}}
+{{- end -}}
+{{- if eq (trim $infra) "" -}}
+{{- fail "maasDb.infraNamespace is required when maasDb.wiring is externalCluster — the mirror Job polls for the migrated secret in the infrastructure namespace" -}}
+{{- end -}}
+{{- $_ := include "openshift-ai.waitSeconds.validated" (dict "field" "maasDb.waitTimeoutSeconds" "value" (dig "waitTimeoutSeconds" nil $maasDb)) -}}
+{{- end -}}
 {{- end -}}
 
 {{/*
@@ -103,40 +144,6 @@ namespace. Supported matchExpressions are preserved as-is.
 {{- end -}}
 
 {{/*
-Release-qualified name of the MaasTenantConfig hook's ClusterRole /
-ClusterRoleBinding / Job. Collision-resistant across release namespaces: the
-name carries a stable hash of the release namespace and name, so the same
-release name in two namespaces yields distinct cluster-scoped resources.
-Kubernetes-valid at 63 characters: for long release names the tail is
-truncated and the hash preserves the identity.
-*/}}
-{{- define "openshift-ai.tenantConfig.fullname" -}}
-{{- $base := printf "%s-maas-tenant-config" .Release.Name -}}
-{{- $hash := sha256sum (printf "%s/%s" .Release.Namespace .Release.Name) | trunc 8 -}}
-{{- printf "%s-%s" (trimSuffix "-" ($base | trunc 54)) $hash -}}
-{{- end -}}
-
-{{/*
-Validates the maasTenantConfig block for hook rendering: spec must be a
-non-empty map (explicit user-supplied merge-patch content — nil, scalars and
-lists are rejected rather than silently no-op'ed or wiping the spec), and the
-timing values must be positive integers.
-*/}}
-{{- define "openshift-ai.tenantConfig.validated" -}}
-{{- $cfg := .Values.maasTenantConfig -}}
-{{- $spec := dig "spec" nil $cfg -}}
-{{- if not (kindIs "map" $spec) -}}
-{{- fail (printf "maasTenantConfig.spec must be a map (got %s) — an empty or non-map spec cannot configure the default-tenant object" (kindOf $spec)) -}}
-{{- end -}}
-{{- if eq (len $spec) 0 -}}
-{{- fail "maasTenantConfig.spec must be a non-empty map when enabled — enabling without values cannot configure the default-tenant object" -}}
-{{- end -}}
-{{- range $k := list "waitTimeoutSeconds" "pollIntervalSeconds" -}}
-{{- $w := include "openshift-ai.waitSeconds.validated" (dict "field" (printf "maasTenantConfig.%s" $k) "value" (dig $k nil $cfg)) -}}
-{{- end -}}
-{{- end -}}
-
-{{/*
 Validates a positive-integral wait timeout in seconds, suitable for a
 Kubernetes activeDeadlineSeconds (int32). Rejects nulls, bools, strings,
 fractional values and values exceeding the int32 range; returns the validated
@@ -167,8 +174,7 @@ integer. Shared by the bootstrap Jobs' wait values.
 {{/*
 Release-qualified name of the replica-management surface's resources
 (ClusterRole / ClusterRoleBinding / ServiceAccount / ConfigMap / hook Jobs /
-CronJob). Collision-resistant across release namespaces, mirroring the
-MaasTenantConfig hook naming.
+CronJob). Collision-resistant across release namespaces.
 */}}
 {{- define "openshift-ai.replicaSurface.fullname" -}}
 {{- $base := printf "%s-replicas" .Release.Name -}}

@@ -7,7 +7,7 @@ apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: {{ $fullname }}
-  namespace: {{ .Release.Namespace }}
+  namespace: redhat-ods-applications
   labels:
     {{- include "openshift-ai.hookSurface.labels" . | nindent 4 }}
 ---
@@ -22,12 +22,12 @@ rules:
   # platform configuration surfaces this chart converges — the chart never
   # deletes them, so no delete verb exists here except on the WVA ConfigMap
   # below (the walk-back of a chart-created instance only). The cluster
-  # scope of the permission covers the Auth and DSCInitialization singletons
-  # (both cluster-scoped, no namespace) and the product namespace the
-  # segment-key and WVA ConfigMaps live in (a Role in redhat-ods-applications
-  # cannot be used because that namespace does not exist until the operator
-  # creates it — the same first-install-independence boundary as the
-  # replicaSurface ClusterRole).
+  # scope of the permission covers the cluster-scoped targets (the Auth and
+  # DSCInitialization singletons and the CRD wait — a Role cannot grant
+  # cluster-scoped resources) and the product namespace the segment-key and
+  # WVA ConfigMaps live in; the surface's resources run in that namespace,
+  # which the documented install order guarantees exists (the operator
+  # creates it at CSV install, before this chart applies).
   - apiGroups:
       - services.platform.opendatahub.io
     resources:
@@ -99,13 +99,13 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: {{ $fullname }}
-    namespace: {{ .Release.Namespace }}
+    namespace: redhat-ods-applications
 ---
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: {{ $fullname }}
-  namespace: {{ .Release.Namespace }}
+  namespace: redhat-ods-applications
   labels:
     {{- include "openshift-ai.hookSurface.labels" . | nindent 4 }}
 data:
@@ -150,7 +150,7 @@ apiVersion: batch/v1
 kind: Job
 metadata:
   name: {{ $fullname }}
-  namespace: {{ .Release.Namespace }}
+  namespace: redhat-ods-applications
   labels:
     {{- include "openshift-ai.hookSurface.labels" . | nindent 4 }}
   annotations:
@@ -191,7 +191,7 @@ apiVersion: batch/v1
 kind: Job
 metadata:
   name: {{ $fullname }}-delete
-  namespace: {{ .Release.Namespace }}
+  namespace: redhat-ods-applications
   labels:
     {{- include "openshift-ai.hookSurface.labels" . | nindent 4 }}
   annotations:

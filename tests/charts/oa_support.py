@@ -27,9 +27,8 @@ class ChartFixture(support.ChartFixture):
 
     def render(self, values=None, expect_failure=False,
                namespace="test-release-ns"):
-        """Renders the chart with the stub dependency; returns the docs, or
-        the failed result when the render is expected to fail."""
-        self.stub_dependency()
+        """Renders the chart with the real common dependency staged; returns
+        the docs, or the failed result when the render is expected to fail."""
         self.stage_real_dependency("common")
         result = self.helm_template(values, namespace)
         if expect_failure:
@@ -44,15 +43,6 @@ class ChartFixture(support.ChartFixture):
         chart renders several independent hook families, so kind-wide
         assertions must be scoped per family."""
         return [d for d in by_kind.get(kind, []) if fragment in d["metadata"]["name"]]
-
-    def hook_values(self, **overrides):
-        values = self.managed_maas()
-        cfg = {"enabled": True, "namespace": "models-as-a-service",
-               "waitTimeoutSeconds": 240, "pollIntervalSeconds": 5,
-               "spec": {"telemetry": {"metrics": {"captureUser": False}}}}
-        cfg.update(overrides)
-        values["maasTenantConfig"] = cfg
-        return values
 
     @staticmethod
     def hook_cm(by_kind):

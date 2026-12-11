@@ -163,28 +163,39 @@ class OperandHookRenderTests(ChartFixture):
 
     def test_hook_families_render(self):
         # The chart-created families carry a set Job AND a pre-delete proof
-        # -gated delete Job; supporting resources are ordinary release
-        # manifests in the release namespace; the RBAC is
+        # -gated delete Job, pinned to the product's canonical operand
+        # namespace where their targets live; the RBAC is
         # resourceName-scoped (create is the one unscoped verb, and only
         # where the hook must create the object when absent).
         by_kind = self.by_kind(self.render())
         for fragment in ("operator-configs", "dashboard-config", "mlflow-"):
             fam = self.family(by_kind, fragment)
             self.assertEqual(len(fam["ServiceAccount"]), 1, fragment)
-            self.assertEqual(fam["ServiceAccount"][0]["metadata"]["namespace"],
-                             "test-release-ns")
             jobs = fam["Job"]
             self.assertEqual(len(jobs), 2, fragment)
             for job in jobs:
+                self.assertEqual(job["metadata"]["namespace"],
+                                 "redhat-ods-applications", fragment)
                 self.assertEqual(
                     job["metadata"]["annotations"]["helm.sh/hook-delete-policy"],
                     "before-hook-creation", fragment)
             self.assertEqual(
                 {j["metadata"]["annotations"]["helm.sh/hook"] for j in jobs},
                 {"post-install,post-upgrade", "pre-delete"}, fragment)
+            self.assertEqual(
+                fam["ServiceAccount"][0]["metadata"]["namespace"],
+                "redhat-ods-applications", fragment)
             self.assertEqual(len(fam["ConfigMap"]), 1, fragment)
+            self.assertEqual(fam["ConfigMap"][0]["metadata"]["namespace"],
+                             "redhat-ods-applications", fragment)
             self.assertIn("hook-preamble.sh", fam["ConfigMap"][0]["data"],
                           fragment)
+            self.assertEqual(fam["ClusterRoleBinding"][0]["subjects"],
+                             [{"kind": "ServiceAccount",
+                               "name": fam["ServiceAccount"][0]["metadata"]
+                                           ["name"],
+                               "namespace": "redhat-ods-applications"}],
+                             fragment)
         # The dashboard family's ClusterRole is scoped to its singleton;
         # create carries its own unscoped rule (RBAC cannot scope it by
         # name — the set hook must create the object when no default

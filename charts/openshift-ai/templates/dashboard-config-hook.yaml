@@ -7,7 +7,7 @@ apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: {{ $fullname }}
-  namespace: {{ .Release.Namespace }}
+  namespace: redhat-ods-applications
   labels:
     {{- include "openshift-ai.hookSurface.labels" . | nindent 4 }}
 ---
@@ -62,13 +62,13 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: {{ $fullname }}
-    namespace: {{ .Release.Namespace }}
+    namespace: redhat-ods-applications
 ---
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: {{ $fullname }}
-  namespace: {{ .Release.Namespace }}
+  namespace: redhat-ods-applications
   labels:
     {{- include "openshift-ai.hookSurface.labels" . | nindent 4 }}
 data:
@@ -89,7 +89,7 @@ apiVersion: batch/v1
 kind: Job
 metadata:
   name: {{ $fullname }}-set
-  namespace: {{ .Release.Namespace }}
+  namespace: redhat-ods-applications
   labels:
     {{- include "openshift-ai.hookSurface.labels" . | nindent 4 }}
   annotations:
@@ -142,7 +142,7 @@ apiVersion: batch/v1
 kind: Job
 metadata:
   name: {{ $fullname }}-delete
-  namespace: {{ .Release.Namespace }}
+  namespace: redhat-ods-applications
   labels:
     {{- include "openshift-ai.hookSurface.labels" . | nindent 4 }}
   annotations:

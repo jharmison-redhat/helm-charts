@@ -4,8 +4,8 @@ openshift-ai
 A chart to deploy OpenShift AI and manage `DataScienceCluster`/`DSCInitialization` configuration: the 14-component DSC
 matrix (every component key the chart manages exists in the live `DataScienceCluster` v2 API; `aigateway` is the
 RHOAI-downstream component that the upstream docs example omits), the dashboard and telemetry configuration, Gateway API
-plumbing for MaaS and inference traffic, KEDA metrics-reader plumbing, MLflow/EvalHub operands, hardware profiles, and a
-maas-db bootstrap Job.
+plumbing for MaaS and inference traffic, KEDA metrics-reader plumbing, MLflow/EvalHub operands, hardware profiles, and
+MaaS database wiring.
 
 The `rhods-operator` is NOT installed by this chart. It must already be installed before this chart is deployed — the
 chart renders the `DataScienceCluster` resource directly, and its CRD exists only once the operator is installed (the
@@ -47,10 +47,16 @@ Wait for the operator deployments (and therefore the CRDs) to be ready before th
 Install with `-n redhat-ods-operator` — the operator namespace, which the `install-operators` chart ensures before this
 chart deploys — or any pre-existing namespace. The hook Jobs run as non-root — the platform's restricted SCCs assign the
 namespace's range UID to the UID-less hook pods, which carry a restricted-compatible securityContext — so hardened
-namespaces work, in the release namespace and in the hook destination namespaces (`maasDb.namespace` for the
-`create-maas-db-config` hook, each tenant namespace for the evalhub tenant hooks) alike. The chart cannot be installed
-into the `default` namespace: that namespace's configuration assigns no SCC, so the UID-less non-root proof falls
-through to the stock image's root user and the hook pods are rejected.
+namespaces work, in the release namespace and in the hook destination namespaces (`redhat-ods-applications` for the
+operand configuration, replica, and maas-db wiring hooks, each tenant namespace for the evalhub tenant hooks) alike. The
+chart cannot be installed into the `default` namespace: that namespace's configuration assigns no SCC, so the UID-less
+non-root proof falls through to the stock image's root user and the hook pods are rejected.
+
+The operand configuration, replica, and maas-db wiring hook surfaces (operator-configs, dashboard-config, mlflow,
+replicas, and the `create-maas-db-config` Job) run in `redhat-ods-applications` — the product's canonical operand
+namespace, where their targets live. The rhods-operator creates it at CSV install, so the documented install order
+guarantees it exists before this chart applies. This placement is a chart-level constant: it does not follow
+`.Release.Namespace` or umbrella wiring.
 
 Deploy one release of this chart per cluster: the `DataScienceCluster` and KEDA `ClusterTriggerAuthentication` are
 cluster-scoped fixed names, and the Gateways and their ConfigMaps are pinned to `openshift-ingress` with fixed names
@@ -74,10 +80,10 @@ The chart performs the following:
 - Renders the `maas-default-gateway` plumbing (ConfigMap, Certificate/Route, optional EnvoyFilter, Gateway) — gated on
   the DSC's `aigateway.modelsAsAService` being `Managed` (evaluates false when the components tree is unset)
 - Renders the `openshift-ai-inference` Gateway plumbing (gated by `gateways.openshiftAiInference.create`)
-- Renders a MaasTenantConfig configuration hook (ServiceAccount, ClusterRole, ClusterRoleBinding, script ConfigMap in
-  the release namespace and a `post-install,post-upgrade` hook Job) that waits for the product-created
-  `MaasTenantConfig/default-tenant` singleton, then merge-patches only the `maasTenantConfig.spec` block — gated on
-  `maasTenantConfig.enabled` AND the `modelsAsAService == Managed` gate
+- Renders the MaaS database wiring (gated by `maasDb.wiring` AND the `modelsAsAService == Managed` gate): either the
+  `maas-db-config` Secret directly as a release manifest (`wiring: connection`) or the `create-maas-db-config` mirror
+  hook — ServiceAccount, two Roles/RoleBindings, the poll ClusterRole/ClusterRoleBinding, script ConfigMap, and Job in
+  `redhat-ods-applications` (`wiring: externalCluster`). See "MaaS database wiring" below
 - Renders the payload-processing `NetworkPolicy` (gated by `maasPayloadProcessingNetworkPolicy.create`)
 - Renders the KEDA metrics-reader plumbing: ServiceAccount, ClusterRoleBinding, token Secret, and
   `ClusterTriggerAuthentication` in `openshift-keda` (gated by `kedaMetricsReader.create`)
@@ -86,34 +92,14 @@ The chart performs the following:
   chart-created MLflow still walks the object back on uninstall instead of orphaning it. Renders EvalHub (gated by
   `evalhub.create`) with `spec` passthrough, plus the evalhub-tenant subtree (gated by `evalhub.create` AND
   `evalhub.tenant.create`)
-- Renders the maas-db bootstrap plumbing: ServiceAccount, RoleBinding, script ConfigMap, and the bootstrap Job in
-  `maasDb.namespace` (gated by the `modelsAsAService == Managed` gate AND `maasDb.create` or `maasDb.secretName`)
 - Optionally manages the replica counts of the rhods-operator-created `rhods-dashboard`/`rhods-operator` Deployments
   (gated by non-null `replicas.<component>` counts) through a conditional-write hook pair plus a durability layer — see
   the "Replica management" section below; the Deployments themselves are never chart-owned
 
-The maas-db bootstrap Job runs as a `post-install,post-upgrade` Helm hook (recreated on re-runs via
-`before-hook-creation`), so it re-runs on upgrades the way the source GitOps PostSync hook did.
-
-The Job waits up to `maasDb.waitTimeoutSeconds` of wall-clock time for the source secret to appear, then fails without
-creating or applying anything. Only a missing named secret is retried — Forbidden, unauthorized, and transport errors
-fail immediately — and timeout diagnostics name both the namespace and the source secret. The Job reads the secret's
-`uri` key, rejects a missing key, invalid base64, or empty/whitespace-only content before writing anything, and feeds
-`DB_CONNECTION_URL` into the target `maas-db-config` Secret through `--from-file` so the connection URI never appears in
-command arguments or diagnostics. This validates the payload only — it does not verify URI grammar or credential
-validity. The Job has `backoffLimit: 3` and `activeDeadlineSeconds: waitTimeoutSeconds + 30`; like the tenant hook,
-longer configured waits need a matching Helm `--timeout`.
-
-The chart declares an OCI dependency on the published `postgres-cluster` chart of this repository
-(`oci://ghcr.io/jharmison-redhat/helm-charts`), pinned `>=0.1.0 <0.2.0`, aliased to `postgres`, and condition-gated by
-`maasDb.create`. With `maasDb.create: true`, the dependency deploys the Cluster and the bootstrap job derives its secret
-name from the `openshift-ai.pg.fullname` convention (see `templates/_helpers.tpl`); with `maasDb.secretName` set
-instead, the job runs out-of-band against an external Cluster.
-
 Every Job running on the configured cluster-local `openshift/tools:latest` image (`global.toolsImage` — the maas-db
-bootstrap, maas-tenant-config, and EvalHub credential Jobs) requires Bash plus OpenShift `oc` and the standard utilities
-the scripts use (`base64`, `date`, `sleep`, `mktemp`). The EvalHub credential Job additionally requires
-`oc set data --from-file`; the maas-db bootstrap Job requires `oc create --dry-run=client`/`apply` support.
+wiring and EvalHub credential Jobs) requires Bash plus OpenShift `oc` and the standard utilities the scripts use
+(`base64`, `date`, `sleep`, `mktemp`). The EvalHub credential Job additionally requires `oc set data --from-file`; the
+maas-db wiring Job requires `oc create --dry-run=client`/`apply` support.
 
 Replica management
 ------------------
@@ -154,12 +140,13 @@ externally patched replica count, but anything that RECREATES a Deployment — O
 manifest defaults (dashboard 2, operator 3), Argo adoption churn — reverts the count until something re-asserts it. Two
 enforcement mechanisms exist for the configured counts:
 
-- `asCronJob: true` (default): the chart renders a release-owned CronJob drift-corrector (release namespace,
-  `concurrencyPolicy: Forbid`, `replicas.schedule` controls the interval) that runs the same enforcement script on a
-  schedule. A recreate reverts the count and loses the proof annotation; the next scheduled run re-baselines the
-  recreated Deployment's count as the new recorded prior and re-asserts the configured count, so a revert is corrected
-  within one interval. The CronJob is an ordinary release manifest any GitOps tool can own and watch. Schedule runs skip
-  Deployments that do not exist (a removed or not-yet-reconciled component) instead of failing every interval.
+- `asCronJob: true` (default): the chart renders a release-owned CronJob drift-corrector (in `redhat-ods-applications`
+  with the rest of the replicas surface, `concurrencyPolicy: Forbid`, `replicas.schedule` controls the interval) that
+  runs the same enforcement script on a schedule. A recreate reverts the count and loses the proof annotation; the next
+  scheduled run re-baselines the recreated Deployment's count as the new recorded prior and re-asserts the configured
+  count, so a revert is corrected within one interval. The CronJob is an ordinary release manifest any GitOps tool can
+  own and watch. Schedule runs skip Deployments that do not exist (a removed or not-yet-reconciled component) instead of
+  failing every interval.
 - `asCronJob: false`: the chart ships literal patch-shaped Deployment manifests (`metadata.annotations` +
   `spec.replicas` only) carrying `argocd.argoproj.io/sync-options: ServerSideApply=true` pre-set for ArgoCD adoption,
   for consumers whose GitOps manages the Deployments directly. This mode is hazardous under plain Helm and Flux, and the
@@ -208,7 +195,8 @@ some only after the owning component deploys), and the segment-key ConfigMap dep
 also creates `default-dsci` itself at startup, so a release manifest of it collides with the operator-created object on
 every install. The chart configures them through conditional-write hook Jobs instead — bounded wait for the CRD to be
 established (or the operator-created object to appear), then a read-modify-write merge patch carrying the live
-`metadata.resourceVersion` with a bounded 409 retry. Three hook families render in the release namespace:
+`metadata.resourceVersion` with a bounded 409 retry. Three hook families render in `redhat-ods-applications`, the
+product's canonical operand namespace where their targets live (see the install section's placement note):
 
 - **dashboard-config** (`OdhDashboardConfig/odh-dashboard-config`): a `post-install,post-upgrade` set hook waits for the
   `odhdashboardconfigs.opendatahub.io` CRD, then creates the object — recording a chart-created proof annotation
@@ -314,32 +302,118 @@ Deployments. Actual runtime replica persistence is not validated by this chart's
 ConfigMap and its `infrastructure.parametersRef` render independently of `useRoute` (which controls Service/Route
 behavior only).
 
-MaasTenantConfig hook
----------------------
+MaaS database wiring
+--------------------
 
-With `maasTenantConfig.enabled: true` (and the `modelsAsAService == Managed` gate), the chart renders a bounded
-configuration hook for the product-managed `MaasTenantConfig/default-tenant` singleton, which the maas-controller
-creates automatically on first install. The hook's Job, ServiceAccount, ConfigMap, and RBAC identity are placed in the
-Helm release namespace — a namespace that exists at installation time — not in the asynchronously created product
-namespace; the Job (the only Helm hook resource) waits for the singleton to appear and merge-patches only
-`{spec: maasTenantConfig.spec}`. It neither creates the singleton nor changes ownerRefs or Helm ownership metadata.
+**Breaking change in 0.5.0:** the `maasDb.create`/`maasDb.secretName` values are removed, and the chart no longer
+declares the `postgres-cluster` dependency — the co-located CNPG mode is gone. The database is a standalone
+`postgres-cluster` release (peer infrastructure, installed into its own namespace with `--create-namespace`, e.g.
+`redhat-ai-gateway-database`) or any other PostgreSQL 14+ endpoint reachable from the cluster — the product never ships
+a database. **An in-place upgrade of a release carrying `maasDb.create: true` (chart versions ≤0.3.3) destroys the MaaS
+subscription database:** the upgrade deletes the co-located CNPG `Cluster` from the release manifest and CNPG
+garbage-collects its PVCs. Before such an upgrade, either restore the data into the standalone `postgres-cluster`
+release (a CNPG snapshot or `pg_dump`) or deliberately set `helm.sh/resource-policy: keep` on the `Cluster` to preserve
+it. Re-express the wiring through one of the two modes below.
 
-A dedicated ClusterRole grants ONLY `get`/`patch` on `maastenantconfigs.maas.opendatahub.io` with
-`resourceNames: [default-tenant]`, bound to the release-namespace ServiceAccount. The cluster scope of the permission
-covers same-named singleton instances in any namespace, while the script targets only the configured namespace — this
-boundary is needed for first-install independence (a Role in the not-yet-existing product namespace cannot be used).
-Installing this chart requires an identity permitted to create ClusterRole/ClusterRoleBinding objects.
+The chart never provisions a database. It only WIRES one into RHOAI MaaS: the Secret `maas-db-config` (key
+`DB_CONNECTION_URL`) in `redhat-ods-applications` — the maas-controller's home namespace, from which the product's
+startup migration delivers it to where maas-api reads it (see "The migration mechanism" below). Both wiring modes gate
+on the DSC's `aigateway.modelsAsAService` being `Managed` AND `maasDb.wiring` differing from `none`. **`wiring: none`
+(the default) renders nothing for maas-db: with MaaS Managed and no wiring, maas-api has no database connection and
+crash-loops until the wiring is completed** — complete the wiring in the same install that enables MaaS. When wiring
+appears to do nothing, check the DSC first: the wiring values are silently inert unless the DSC's
+`aigateway.modelsAsAService` component is `Managed`.
 
-Polling uses the product-version REST resource path
-`/apis/maas.opendatahub.io/v1alpha1/namespaces/<namespace>/maastenantconfigs/default-tenant` with bounded wall-clock
-wait and per-request timeouts; only 404 (resource/API/namespace/singleton absent) is treated as expected startup absence
-— Forbidden, unauthorized, transport, and patch errors fail immediately with actionable messages. The Job has
-`backoffLimit: 0` and `activeDeadlineSeconds: waitTimeoutSeconds + 30`. Defaults stay below Helm's five-minute default,
-but a fresh operator reconciliation may be slower — pass `--timeout 10m` to `helm install/upgrade` when enabling the
-hook on a fresh cluster. The patch is serialized to JSON in the ConfigMap; that surface contains runtime settings, not
-credentials. A successful patch does not wait for all MaaS workloads to become Ready, and settings persist after hook
-disablement, value removal, or uninstall: an explicit `null` inside `spec` removes a field, omission does not reset it.
-Helm rollback does not revert this side effect.
+Both mode blocks may be filled in simultaneously — `wiring` selects the one that renders, and the other block is inert.
+Render-time validation enforces the selected mode's fields (an incomplete endpoint or Cluster reference fails the
+render, as does an unknown `wiring` value) so an invalid composition fails loudly instead of reaching a cluster.
+
+Mode 1 — explicit connection (`wiring: connection`)
+---------------------------------------------------
+
+The chart renders the `maas-db-config` Secret directly as a release manifest in `redhat-ods-applications`, composing
+`DB_CONNECTION_URL` from the `maasDb.connection` values
+(`postgresql://<user>:<password>@<host>:<port>/<database>?sslmode=<sslmode>`):
+
+```yaml
+maasDb:
+  wiring: connection
+  connection:
+    host: pg.database-ns.svc
+    port: 5432
+    user: maas
+    password: change-me
+    database: maas
+    sslmode: require
+```
+
+The values are used verbatim (no URL-encoding) — percent-encode special characters in the password if it carries any.
+Mode 1 wires only at install/upgrade time: if MaaS was enabled earlier and the maas-controller is already running, the
+startup migration does not re-fire — use Mode 2 or the RHOAI documentation §1.5 manual procedure instead.
+
+Mode 2 — CNPG Cluster reference (`wiring: externalCluster`)
+-----------------------------------------------------------
+
+The chart renders the `create-maas-db-config` mirror Job (a `post-install,post-upgrade` hook, recreated on re-runs via
+`before-hook-creation`) in `redhat-ods-applications`, referencing a CNPG Cluster deployed by the standalone
+postgres-cluster release:
+
+```yaml
+maasDb:
+  wiring: externalCluster
+  externalCluster:
+    namespace: redhat-ai-gateway-database # the CNPG Cluster's namespace (the standalone DB release)
+    name: maas-postgres # the Cluster name → Secret <name>-app
+```
+
+The Job reads the Cluster's `<name>-app` bootstrap secret from `externalCluster.namespace`, preferring the **`fqdn-uri`
+key** — the absolute form, resolvable from any namespace; the plain `uri` key is the short-name form, which only
+resolves inside the DB namespace, so an absent `fqdn-uri` falls back to `uri` with a logged warning. It then writes
+`maas-db-config`/`DB_CONNECTION_URL` into `redhat-ods-applications` (create-or-patch, idempotent), and finally polls
+bounded (`maasDb.waitTimeoutSeconds`) for the product's migration to publish the infrastructure-namespace copy — see
+below. The URI is fed through `--from-file`, so it never appears in command arguments or diagnostics; the Job validates
+the payload only (non-empty, decodable), not URI grammar or credential validity. Only a missing named secret is retried
+— Forbidden, unauthorized, and transport errors fail immediately.
+
+The single bounded wait budget (`maasDb.waitTimeoutSeconds`, default 600; the Job's `activeDeadlineSeconds` is
+this + 30) covers both waits together: the source secret's appearance and the poll for the migrated copy. Longer
+configured waits need a matching Helm `--timeout`. On poll timeout the Job fails loudly with a recovery message:
+complete the wiring manually per the RHOAI documentation §1.5 (`oc create secret` in the infrastructure namespace
+followed by `oc rollout restart deployment/maas-api`) or restart the maas-controller. Re-running `helm upgrade` does not
+recover — the migration runs only at maas-controller startup.
+
+The migration mechanism
+-----------------------
+
+The chart never writes into the infrastructure namespace — the product creates it, and chart objects there would
+cascade-delete its contents on uninstall. Delivery works through the product itself: the maas-controller runs
+`migrateMaaSDBSecretToInfraNamespace` on EVERY startup (in separated MaaS mode) — when the source secret is present in
+`redhat-ods-applications` and the target is absent, it copies `maas-db-config` into the infrastructure namespace
+(`MaasTenantConfig.status.infraNamespace`, default `redhat-ai-gateway-infra`) with FQDN conversion of the connection
+URI, skipping the copy when the target already exists. The mirror Job's bounded poll waits for exactly that copy; a
+successful poll is the wiring-complete signal.
+
+Set `maasDb.infraNamespace` to match a deployment with a custom `MaasTenantConfig.status.infraNamespace`. Reading the
+infrastructure namespace for the poll requires a ClusterRole/ClusterRoleBinding granting `secrets` `get` with
+`resourceNames: [maas-db-config]` — read-only and name-scoped, but cluster-wide in reach, because a Role in the
+infrastructure namespace cannot be used: that namespace may not exist when this chart applies.
+
+RBAC (Mode 2) is namespace-local apart from the poll grant: a Role in `redhat-ods-applications` (secrets `create`
+unscoped-in-ns — the documented Kubernetes invariant that `create` cannot be resourceName-scoped — plus `get`/`patch`
+resourceName `maas-db-config`) and a Role in `externalCluster.namespace` (secrets `get` resourceName `<name>-app`), each
+bound to the Job's ServiceAccount. The unscoped-in-ns `create` is called out here per the chart's ownership discipline;
+the source Role renders with `metadata.namespace` set to the Cluster's namespace, which exists at apply — the standalone
+DB release installs before this chart per the documented order.
+
+Uninstall contract
+------------------
+
+- Mode 1: the `maas-db-config` Secret is a release manifest — `helm uninstall` deletes it. The product's
+  infrastructure-namespace copy persists (the maas-controller created it), so the wiring SURVIVES the platform
+  uninstall; a later re-install re-creates the release-owned Secret identically.
+- Mode 2: the target Secret is written by the hook Job, not rendered as a release manifest — uninstall removes the Job,
+  its ServiceAccount, script ConfigMap, and RBAC, and leaves the Secret in place. The wiring survives entirely.
+- The chart never touches the infrastructure namespace in either mode: its copy is created by the product and persists.
 
 EvalHub namespace layout
 ------------------------
@@ -422,34 +496,26 @@ Real defaults live in `values.yaml` and are overridable by the consumer. Notable
 - `gateways.maasDefaultGateway` / `gateways.openshiftAiInference` — Gateway plumbing with `hostname` override support,
   certificate/Route selection (`useRoute` vs `certificate.create`), the referenced `gatewayClassName`, the
   `routeNamespaceSelector` namespace authorization, and the `replicas` deployment overlay (null omits the patch field)
-- `maasTenantConfig` — bounded configuration hook for the product-created `MaasTenantConfig/default-tenant` singleton:
-  `enabled` (default `false`), `namespace` (default `models-as-a-service`, the product default), `waitTimeoutSeconds`
-  (default 240), `pollIntervalSeconds` (default 5), and the explicit `spec` merge-patch map (default `{}`; enabling with
-  an empty spec fails at render time). The singleton name is fixed as `default-tenant` (product CEL singleton).
-  Representative telemetry settings with privacy-conscious `telemetry.metrics.captureUser: false` are in the commented
-  example in `values.yaml`
-- `maasDb.create` — render the maas-db bootstrap plumbing AND deploy the postgres Cluster through the dependency
-  (default: `false`; the dependency condition shares this toggle)
-- `maasDb.namespace` — namespace the bootstrap Job renders into (default: `redhat-ai-gateway-infra`); must already exist
-  before this chart installs, and must match `postgres.namespace` — the Cluster renders there and the job looks the
-  secret up there. Neither this chart nor the postgres-cluster dependency renders a Namespace; ensure the configured
-  namespace exists in both managed and out-of-band modes before namespace-targeted chart resources install
-- `maasDb.secretName` — out-of-band override: name of the secret holding the postgres connection URI. Empty by default —
-  managed mode (with `maasDb.create: true`) derives the Cluster's `<fullname>-app` secret name via the
-  `openshift-ai.pg.fullname` helper; setting it instead runs the job against an external Cluster. Either `maasDb.create`
-  or `maasDb.secretName` (with `maasManaged`) is required for any maas-db plumbing to render
-- `maasDb.waitTimeoutSeconds` — bounded wall-clock wait (default 240) for the source secret before the bootstrap Job
-  fails; the Job's `activeDeadlineSeconds` is this value plus 30. Must be a positive integer (validated at render time)
-- `postgres` — the postgres-cluster dependency's Cluster values (rendered only when `maasDb.create` is true; default: 2
-  instances, 2Gi storage, modest resource requests/limits, namespace `redhat-ai-gateway-infra`)
+- `maasDb` — MaaS database wiring (see the "MaaS database wiring" section above for both modes, the migration mechanism,
+  and the uninstall contract): `wiring` selects the mode — `none` (default, renders nothing — with MaaS Managed and no
+  wiring, maas-api crash-loops until wired), `connection` (the explicit endpoint block `host`, `port` (default 5432),
+  `user`, `password`, `database`, `sslmode` (default `require`) composes the release-manifest Secret), or
+  `externalCluster` (the standalone postgres-cluster release's CNPG Cluster reference: `namespace` and `name` — the
+  mirror Job reads that Cluster's `<name>-app` secret). Both mode blocks may be filled in simultaneously; `wiring`
+  selects the one that renders. The selected mode's fields are validated at render time, as is
+  `maasDb.waitTimeoutSeconds` — the bounded wall-clock wait (default 600) shared by the externalCluster mirror Job's
+  source-secret wait and its poll for the migrated infrastructure-namespace copy; the Job's `activeDeadlineSeconds` is
+  this value plus 30. `maasDb.infraNamespace` (default `redhat-ai-gateway-infra`, the product's derived default) names
+  the infrastructure namespace the mirror Job polls — override for deployments with a custom
+  `MaasTenantConfig.status.infraNamespace`
 - `kedaMetricsReader.create` — opt-in KEDA metrics-reader plumbing (default: `false`); only enable when WVA/KEDA is
   actually deployed
 - `mlflow.create` / `evalhub.create` — `mlflow.create` defaults to `true`: the MLflow set hook manages the operand by
   default (the MLflow object is created/converged by a hook, never a release manifest), and setting it to `false` stops
   the set hook while the matching pre-delete proof-gated plumbing renders unconditionally; `evalhub.create` (default
   `false`) gates the EvalHub release manifest with free-form `spec` passthrough. The EvalHub surface needs TrustyAI CRDs
-  that establish only after the same install's `DataScienceCluster` reconciles, so a fresh install with `evalhub.create:
-  true` fails atomically: install first with `evalhub.create: false`, then enable it on a follow-up
+  that establish only after the same install's `DataScienceCluster` reconciles, so a fresh install with
+  `evalhub.create: true` fails atomically: install first with `evalhub.create: false`, then enable it on a follow-up
   `helm upgrade --install` (the documented recovery for a failed install).
 - `evalhub.tenant.waitTimeoutSeconds` — bounded wall-clock wait (default 240) for the product-created
   `ds-pipeline-s3-dspa` secret before the `update-secret-minio` credential Job fails; the Job's `activeDeadlineSeconds`

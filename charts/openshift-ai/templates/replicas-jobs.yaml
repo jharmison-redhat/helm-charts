@@ -7,7 +7,7 @@ apiVersion: batch/v1
 kind: Job
 metadata:
   name: {{ $fullname }}-set
-  namespace: {{ .Release.Namespace }}
+  namespace: redhat-ods-applications
   labels:
     {{- include "openshift-ai.replicaSurface.labels" . | nindent 4 }}
   annotations:
@@ -53,7 +53,7 @@ apiVersion: batch/v1
 kind: Job
 metadata:
   name: {{ $fullname }}-restore
-  namespace: {{ .Release.Namespace }}
+  namespace: redhat-ods-applications
   labels:
     {{- include "openshift-ai.replicaSurface.labels" . | nindent 4 }}
   annotations:

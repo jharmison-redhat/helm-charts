@@ -7,7 +7,7 @@ apiVersion: batch/v1
 kind: CronJob
 metadata:
   name: {{ $fullname }}
-  namespace: {{ .Release.Namespace }}
+  namespace: redhat-ods-applications
   labels:
     {{- include "openshift-ai.replicaSurface.labels" . | nindent 4 }}
 spec:

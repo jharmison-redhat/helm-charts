@@ -1,15 +1,107 @@
-{{- if and (eq (include "openshift-ai.maasManaged" .) "true") (or .Values.maasDb.create .Values.maasDb.secretName) }}
+{{- if and (eq (include "openshift-ai.maasManaged" .) "true") (eq (include "openshift-ai.maasDb.wiring" .) "externalCluster") }}
+{{- include "openshift-ai.maasDb.validated" . -}}
+{{- $external := dig "externalCluster" dict .Values.maasDb }}
+{{- $poll := include "openshift-ai.hookSurface.fullname" (dict "root" . "family" "maas-db") }}
+# Writer Role: create cannot be resourceName-scoped (the Kubernetes RBAC
+# invariant — the Job must create the target secret when absent), so it stays
+# unscoped in this namespace only; get/patch are scoped to the target secret.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: create-maas-db-config
+  namespace: redhat-ods-applications
+rules:
+  - apiGroups:
+      - ""
+    resources:
+      - secrets
+    verbs:
+      - create
+  - apiGroups:
+      - ""
+    resources:
+      - secrets
+    resourceNames:
+      - maas-db-config
+    verbs:
+      - get
+      - patch
+---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: create-maas-db-config-edit
-  namespace: {{ .Values.maasDb.namespace }}
+  name: create-maas-db-config
+  namespace: redhat-ods-applications
 roleRef:
   apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: edit
+  kind: Role
+  name: create-maas-db-config
 subjects:
   - kind: ServiceAccount
     name: create-maas-db-config
-    namespace: {{ .Values.maasDb.namespace }}
+    namespace: redhat-ods-applications
+---
+# Source Role: read-only, scoped to the referenced CNPG Cluster's bootstrap
+# secret. It renders with metadata.namespace set to the Cluster's namespace,
+# which exists at apply — the standalone postgres-cluster release installs
+# before this chart.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: create-maas-db-config
+  namespace: {{ $external.namespace }}
+rules:
+  - apiGroups:
+      - ""
+    resources:
+      - secrets
+    resourceNames:
+      - {{ printf "%s-app" $external.name | quote }}
+    verbs:
+      - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: create-maas-db-config
+  namespace: {{ $external.namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: create-maas-db-config
+subjects:
+  - kind: ServiceAccount
+    name: create-maas-db-config
+    namespace: redhat-ods-applications
+---
+# Poll Role: the mirror Job polls for the maas-controller's migrated copy of
+# the secret in the infrastructure namespace, which may not exist when this
+# chart applies — a Role there cannot be used, so the grant is a cluster-scoped
+# one, read-only and name-scoped to the migrated secret.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $poll }}
+rules:
+  - apiGroups:
+      - ""
+    resources:
+      - secrets
+    resourceNames:
+      - maas-db-config
+    verbs:
+      - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $poll }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $poll }}
+subjects:
+  - kind: ServiceAccount
+    name: create-maas-db-config
+    namespace: redhat-ods-applications
 {{- end }}

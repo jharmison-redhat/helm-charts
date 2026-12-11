@@ -6,7 +6,7 @@ apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: {{ $fullname }}
-  namespace: {{ .Release.Namespace }}
+  namespace: redhat-ods-applications
   labels:
     {{- include "openshift-ai.replicaSurface.labels" . | nindent 4 }}
 ---
@@ -19,10 +19,11 @@ metadata:
 rules:
   # get/patch only, resource-name-scoped to the managed Deployments. The
   # cluster scope of the permission covers the two product namespaces the
-  # Deployments live in (a Role in redhat-ods-applications cannot be used
-  # because that namespace does not exist until the operator creates it —
-  # the same first-install-independence boundary as the MaasTenantConfig
-  # hook's ClusterRole).
+  # Deployments live in — a Role cannot span redhat-ods-applications and
+  # redhat-ods-operator. The surface's resources run in
+  # redhat-ods-applications, which the documented install order guarantees
+  # exists (the operator creates it at CSV install, before this chart
+  # applies).
   - apiGroups:
       - apps
     resources:
@@ -50,5 +51,5 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: {{ $fullname }}
-    namespace: {{ .Release.Namespace }}
+    namespace: redhat-ods-applications
 {{- end }}

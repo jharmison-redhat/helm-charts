@@ -1,12 +1,12 @@
-{{- if and (eq (include "openshift-ai.maasManaged" .) "true") (or .Values.maasDb.create .Values.maasDb.secretName) }}
-{{- $maasDb := .Values.maasDb }}
-{{- $secret := $maasDb.secretName | default (printf "%s-app" (include "openshift-ai.pg.fullname" .)) }}
-{{- $wait := int (include "openshift-ai.waitSeconds.validated" (dict "field" "maasDb.waitTimeoutSeconds" "value" $maasDb.waitTimeoutSeconds)) }}
+{{- if and (eq (include "openshift-ai.maasManaged" .) "true") (eq (include "openshift-ai.maasDb.wiring" .) "externalCluster") }}
+{{- include "openshift-ai.maasDb.validated" . -}}
+{{- $external := dig "externalCluster" dict .Values.maasDb }}
+{{- $wait := int (include "openshift-ai.waitSeconds.validated" (dict "field" "maasDb.waitTimeoutSeconds" "value" .Values.maasDb.waitTimeoutSeconds)) }}
 apiVersion: batch/v1
 kind: Job
 metadata:
   name: create-maas-db-config
-  namespace: {{ $maasDb.namespace }}
+  namespace: redhat-ods-applications
   annotations:
     helm.sh/hook: post-install,post-upgrade
     helm.sh/hook-delete-policy: before-hook-creation
@@ -29,9 +29,13 @@ spec:
           args: []
           env:
             - name: DB_SOURCE_SECRET
-              value: {{ $secret | quote }}
+              value: {{ printf "%s-app" $external.name | quote }}
             - name: DB_NAMESPACE
-              value: {{ $maasDb.namespace | quote }}
+              value: {{ $external.namespace | quote }}
+            - name: TARGET_NAMESPACE
+              value: redhat-ods-applications
+            - name: INFRA_NAMESPACE
+              value: {{ .Values.maasDb.infraNamespace | quote }}
             - name: DB_WAIT_TIMEOUT
               value: {{ $wait | quote }}
           volumeMounts:

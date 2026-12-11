@@ -153,13 +153,27 @@ class ReplicaSurfaceTests(_ReplicasValuesMixin, ChartFixture):
                             role["metadata"]["name"])
         self.assertEqual(binding["subjects"], [{
             "kind": "ServiceAccount", "name": role["metadata"]["name"],
-            "namespace": "test-release-ns"}])
+            "namespace": "redhat-ods-applications"}])
         # Only the managed Deployment is in scope: managing the operator
         # adds exactly its resourceName.
         values["replicas"]["operator"] = 0
         _, role = self.surface(values)
         self.assertEqual(role["rules"][0]["resourceNames"],
                          ["rhods-dashboard", "rhods-operator"])
+
+    def test_surface_pins_redhat_ods_applications(self):
+        # The hook Jobs, their shared SA and script ConfigMap, and the
+        # CronJob drift-corrector (which references the same SA and
+        # ConfigMap) run in the product's canonical operand namespace,
+        # where the dashboard Deployment lives.
+        by_kind = self.by_kind(self.render(self.replicas_values(dashboard=1)))
+        for kind in ("Job", "ServiceAccount", "ConfigMap", "CronJob"):
+            docs = self.docs_named(by_kind, kind, "replicas")
+            self.assertEqual(len(docs), {"Job": 2, "CronJob": 1}.get(kind, 1),
+                             (kind, by_kind.keys()))
+            for d in docs:
+                self.assertEqual(d["metadata"]["namespace"],
+                                 "redhat-ods-applications", d["metadata"]["name"])
 
 
 class EnforceReplicasScriptTests(_ReplicasScriptFixture):

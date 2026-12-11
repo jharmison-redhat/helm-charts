@@ -15,11 +15,10 @@ class HookGuardTests(ChartFixture):
 
     def all_hook_values(self):
         values = self.managed_maas()
-        values["maasDb"] = {"create": True}
-        values["maasTenantConfig"] = {
-            "enabled": True, "namespace": "models-as-a-service",
-            "waitTimeoutSeconds": 240, "pollIntervalSeconds": 5,
-            "spec": {"telemetry": {"metrics": {"captureUser": False}}}}
+        values["maasDb"] = {"wiring": "externalCluster",
+                            "waitTimeoutSeconds": 240,
+                            "externalCluster": {"namespace": "db-ns",
+                                                "name": "pg"}}
         values["replicas"] = {"dashboard": 1, "operator": None,
                               "asCronJob": True,
                               "schedule": "*/15 * * * *",
@@ -33,10 +32,10 @@ class HookGuardTests(ChartFixture):
         jobs = support.hook_jobs(self.render(self.all_hook_values()))
         names = [j["metadata"]["name"] for j in jobs]
         # The per-family counts lock the assertion to the full hook-Job
-        # inventory; the replica and tenant surface names carry release/
-        # namespace hashes, so families are matched by fragment.
-        self.assertEqual(len(jobs), 11, names)
-        for fragment, count in (("replicas", 2), ("maas-tenant-config", 1),
+        # inventory; the replica surface name carries release/namespace
+        # hashes, so families are matched by fragment.
+        self.assertEqual(len(jobs), 10, names)
+        for fragment, count in (("replicas", 2),
                                 ("create-maas-db-config", 1),
                                 ("update-secret-minio", 1),
                                 ("dashboard-config", 2), ("mlflow-", 2),

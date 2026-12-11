@@ -250,83 +250,59 @@ notebookIdleCulling:
   enabled: true
   timeoutInMinutes: 240
 
-# maas-db bootstrap job plumbing. The job reads the `<name>-app` secret
-# created by the postgres-cluster release and mirrors its connection URI into
-# a maas-db-config secret in the maas-api namespace. The target namespace must
-# already exist before this chart installs — neither this chart nor the
-# postgres-cluster dependency renders a Namespace.
+# MaaS database wiring. The database itself is never provisioned by this
+# chart — a standalone postgres-cluster release (peer infrastructure) or any
+# other PostgreSQL 14+ endpoint is a prerequisite. This surface only WIRES the
+# database into RHOAI MaaS: the Secret maas-db-config (key DB_CONNECTION_URL)
+# in redhat-ods-applications, from which the product's maas-controller startup
+# migration copies it into the infrastructure namespace.
 #
-# EITHER/OR: managed mode (maasDb.create: true) deploys the Cluster through
-# the aliased postgres-cluster dependency and derives the secret name from the
-# fullname convention; out-of-band mode (maasDb.secretName set, create false)
-# renders the job against an external Cluster whose `<fullname>-app` secret
-# already exists. With both unset, nothing renders.
+# With `wiring: none` (the default) nothing renders for maas-db: with the DSC
+# MaaS components Managed and no wiring, maas-api has no database connection
+# and crash-loops until the wiring is completed.
 maasDb:
-  # Feature toggle and postgres-cluster dependency condition: true brings the
-  # Cluster (rendered in postgres.namespace) plus the bootstrap job; false
-  # relies on maasDb.secretName for the out-of-band mode
-  create: false
-  # In managed mode, must match postgres.namespace — the Cluster renders
-  # there and the job looks the secret up there. Must already exist before
-  # this chart installs: neither this chart nor the postgres-cluster
-  # dependency renders a Namespace
-  namespace: redhat-ai-gateway-infra
-  # Out-of-band override: name of the secret holding the postgres connection
-  # URI. Empty in managed mode — the job then derives `<fullname>-app` from
-  # the Cluster created by the dependency.
-  secretName: ""
-  # Bounded wall-clock wait (seconds) for the source secret to appear before
-  # the bootstrap job fails; the Job's activeDeadlineSeconds is
-  # waitTimeoutSeconds + 30. Must be a positive integer
-  waitTimeoutSeconds: 240
-
-# PostgreSQL Cluster backing the maas-db (managed mode), deployed through the
-# postgres-cluster chart dependency (aliased to `postgres`, gated by
-# maasDb.create). Rendered only when maasDb.create is true.
-postgres:
-  namespace: redhat-ai-gateway-infra
-  instances: 2
-  storage:
-    size: 2Gi
-  resources:
-    limits:
-      cpu: "1"
-      memory: 2Gi
-    requests:
-      cpu: 200m
-      memory: 256Mi
+  # How the maas-db-config Secret is produced: `connection` renders it
+  # directly as a release manifest from the explicit endpoint below;
+  # `externalCluster` renders the mirror Job, which reads a CNPG Cluster's
+  # `<name>-app` secret and mirrors its FQDN connection URI; `none` renders
+  # nothing. Any other value fails the render. Both mode blocks may be filled
+  # in simultaneously — `wiring` selects the one that renders, and the other
+  # block is inert
+  wiring: none
+  # externalCluster mode only: bounded wall-clock wait (seconds) shared by the
+  # mirror Job's two waits — the source secret's appearance AND the poll for
+  # the product's startup migration producing the infrastructure-namespace
+  # copy — so their total stays within this budget; the Job's
+  # activeDeadlineSeconds is waitTimeoutSeconds + 30. Must be a positive
+  # integer (validated at render time)
+  waitTimeoutSeconds: 600
+  # externalCluster mode only: the infrastructure namespace the product's
+  # maas-api reads the migrated maas-db-config secret from — the product's
+  # derived default. Override for deployments with a custom
+  # MaasTenantConfig.status.infraNamespace
+  infraNamespace: redhat-ai-gateway-infra
+  # Mode `connection`: explicit endpoint details, composed verbatim into
+  # postgresql://<user>:<password>@<host>:<port>/<database>?sslmode=<sslmode>.
+  # The values are used verbatim — percent-encode special characters in the
+  # password if it carries any
+  connection:
+    host: ""
+    port: 5432
+    user: ""
+    password: ""
+    database: ""
+    sslmode: require
+  # Mode `externalCluster`: reference to a CNPG Cluster deployed by a
+  # standalone postgres-cluster release; the mirror Job reads the Cluster's
+  # `<name>-app` secret (key fqdn-uri, falling back to uri) from that
+  # namespace. The namespace must already exist — the standalone DB release
+  # installs before this chart
+  externalCluster:
+    namespace: ""
+    name: ""
 
 maasPayloadProcessingNetworkPolicy:
   create: false
-
-# Bounded configuration of the product-managed MaasTenantConfig/default-tenant
-# singleton (created automatically by the maas-controller). Renders a
-# post-install,post-upgrade hook Job in the release namespace that waits for
-# the singleton to appear, then merge-patches ONLY the spec block below.
-# Enabled requires the DSC aigateway.modelsAsAService component to be Managed.
-#
-# Settings persist after uninstall, value removal or hook disablement: an
-# explicit null inside spec removes a field, omission does not reset it. Helm
-# rollback does not revert this side effect.
-maasTenantConfig:
-  # Feature toggle: render the hook. Enabling with an empty spec fails at
-  # render time — the spec map must carry explicit user settings
-  enabled: false
-  # Product default namespace, NOT a discovered cluster name. The singleton
-  # name is fixed as default-tenant (product CEL singleton) and is not
-  # configurable
-  namespace: models-as-a-service
-  # Bounded wait for the asynchronous singleton creation on first install;
-  # the hook fails explicitly on timeout
-  waitTimeoutSeconds: 240
-  pollIntervalSeconds: 5
-  # Explicit user-supplied spec merge-patch — no chart-side defaults are
-  # merged. Representative telemetry settings:
-  # spec:
-  #   telemetry:
-  #     metrics:
-  #       captureUser: false
-  spec: {}
 
 # DSC spec-level list of namespaces where MLflow deployments are allowed
 # (Tech Preview) — pairs with the mlflowoperator component above.
