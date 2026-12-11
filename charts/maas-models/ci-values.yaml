@@ -1,0 +1,15 @@
+# CI-only placeholder values: the chart's default render is fully gated off
+# (both surfaces disabled), which the CI render check treats as a defect. This
+# file enables both surfaces for the default-values CI render only. It exists
+# ONLY for that purpose — real installs never reference it. The chart's
+# .helmignore excludes this file from helm package, so it never ships in the
+# published OCI artifact.
+maasTenantConfig:
+  enabled: true
+  spec:
+    telemetry:
+      metrics:
+        captureUser: false
+llmisvc:
+  routerRoute:
+    create: true

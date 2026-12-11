@@ -1,0 +1,44 @@
+{{- if .Values.llmisvc.routerRoute.create }}
+# Router-route config preset for LLMInferenceService CRs: the default
+# HTTPRoute shape the product's shipped router-route preset leaves empty
+# (v3-5-4-kserve-config-llm-router-route ships with no spec in RHOAI 3.5.4, so
+# the controller's defaults source has nothing to merge and a CR carrying
+# only its router.gateway.refs materializes no HTTPRoute). CRs reference this
+# preset via spec.baseRefs and carry only their router.gateway.refs; the
+# controller merges this preset's route rules beneath them and executes the
+# Go-template actions per-CR at reconciliation. Those actions are
+# Helm-escaped in this template and preserved literally in the rendered
+# manifest.
+---
+apiVersion: serving.kserve.io/v1alpha2
+kind: LLMInferenceServiceConfig
+metadata:
+  # Distinct from the product's preset name — no collision; the product ships
+  # its preset empty and this one provides the defaults.
+  name: maas-models-router-route
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "maas-models.labels" . | nindent 4 }}
+spec:
+  router:
+    route:
+      http:
+        spec:
+          # Gateway parenting stays per-CR (spec.router.gateway.refs) — the
+          # controller derives the route's parentRefs from it, exactly as in
+          # the live-proven working CR shape. Hostnames are likewise per-CR
+          # (or derived from the product's ingressDomain configuration); a
+          # shared preset cannot know the cluster's domain.
+          rules:
+            - name: v1-catch-all-path
+              matches:
+                - path:
+                    type: PathPrefix
+                    value: |-
+                      /{{"{{ .ObjectMeta.Namespace }}"}}/{{"{{ .ObjectMeta.Name }}"}}
+              backendRefs:
+                - kind: Service
+                  name: |-
+                    {{"{{ ChildName .ObjectMeta.Name `-kserve-workload-svc` }}"}}
+                  port: 8000
+{{- end }}

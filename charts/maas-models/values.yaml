@@ -1,0 +1,39 @@
+---
+# Image for the MaasTenantConfig hook Job container (requires the `oc` CLI).
+global:
+  toolsImage: image-registry.openshift-image-registry.svc:5000/openshift/tools:latest
+
+# MaasTenantConfig configuration hook: waits bounded for the product-created
+# MaasTenantConfig/default-tenant singleton, then merge-patches the user spec
+# onto it. The singleton is product-owned — the chart neither creates nor
+# adopts it, and it persists on uninstall.
+maasTenantConfig:
+  # Feature toggle: render the hook. Enabling with an empty spec fails at
+  # render time — the spec map must carry explicit user settings.
+  enabled: false
+  # Product namespace holding MaasTenantConfig/default-tenant. The singleton
+  # name is fixed as default-tenant (product CEL singleton) and is not
+  # configurable; this chart's Role and RoleBinding render into this
+  # namespace, which exists at apply because the documented prerequisite is
+  # installing after the platform release's DSC is Ready.
+  namespace: models-as-a-service
+  # Bounded wait for the singleton; the hook fails explicitly on timeout.
+  # Post-convergence the singleton already exists, so this bounds the
+  # fail-loud backstop rather than the expected path.
+  waitTimeoutSeconds: 600
+  # Explicit user-supplied spec merge-patch — no chart-side defaults are
+  # merged. Representative telemetry settings:
+  # spec:
+  #   telemetry:
+  #     metrics:
+  #       captureUser: false
+  spec: {}
+
+# LLMInferenceService payload surfaces.
+llmisvc:
+  routerRoute:
+    # Render the maas-models-router-route LLMInferenceServiceConfig preset:
+    # the default HTTPRoute shape the product's shipped router-route preset
+    # leaves empty. LLMInferenceService CRs reference it via spec.baseRefs
+    # and carry only their router.gateway.refs.
+    create: false

@@ -1,0 +1,4 @@
+# Chart-ignored files: the CI-only placeholder values are never published in
+# the packaged chart (repo convention for charts using the ci-values
+# convention).
+ci-values.yaml
