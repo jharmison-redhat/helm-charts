@@ -1,13 +1,11 @@
-# Pairs with the install-operators chart for install 1 of the two-install
-# flow, before the operand umbrella (values.yaml) is installed — OLM makes
-# the custom resources required by keycloak/postgres-cluster available only
-# after the operators are installed:
+# Pairs with the install-operators chart for install 1 of the four-install
+# flow — OLM makes the custom resources required by the later installs
+# available only after the operators are installed (see the README):
 #
 #   helm upgrade --install install-operators charts/install-operators \
 #       --values examples/maas-umbrella/operator-values.yaml -n install-operators --create-namespace
-#   # wait for the operator deployments to be ready, then:
-#   helm dependency build examples/maas-umbrella
-#   helm upgrade --install maas-umbrella examples/maas-umbrella -n keycloak
+#   # wait for the operator deployments to be ready, then the database,
+#   # platform, and models installs — see the README's four-install flow
 operators:
   rhbk-operator:
     channel: stable-v26.2

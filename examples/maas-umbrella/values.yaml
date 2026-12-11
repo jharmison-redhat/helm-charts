@@ -1,6 +1,7 @@
-# Values for the operand umbrella (install 2 of the two-install flow). The
+# Values for the operand umbrella (install 3 of the four-install flow). The
 # operator install (install 1) pairs with the install-operators chart — see
-# operator-values.yaml.
+# operator-values.yaml; the standalone database install (install 2) and the
+# models install (install 4) are documented in the README.
 #
 # The OIDC values are set once here under global.oidc and propagate to both
 # subcharts: keycloak-auth reads global.oidc.{realm,clientId,secret}
@@ -8,9 +9,11 @@
 # global.oidc.secret via a template string.
 global:
   wildcardDomain: apps.cluster.example.com
-  # openshift-ai derives its Gateway hostnames from global.cluster. These
-  # independent consumer inputs must be kept consistent with wildcardDomain
-  # above (the values below agree with it by default)
+  # openshift-ai derives its Gateway hostnames from global.cluster, and
+  # cert-manager builds its managed certificate DNS names from the same
+  # propagated values. These independent consumer inputs must be kept
+  # consistent with wildcardDomain above (the values below agree with it by
+  # default)
   cluster:
     name: cluster
     baseDomain: example.com
@@ -72,30 +75,24 @@ keycloak:
           directAccessGrantsEnabled: false
 
 openshift-ai:
-  # Both transitive postgres Cluster instances would derive the same fullname
-  # from the shared release name, so the two instances get DISTINCT
-  # fullnameOverrides (keycloak.postgres.fullnameOverride: keycloak-postgres
-  # above vs maas-postgres here)
-  postgres:
-    fullnameOverride: maas-postgres
+  # MaaS database wiring — consumes the standalone postgres-cluster release
+  # (install 2 of the flow); the database itself is never provisioned here.
+  # externalCluster mode renders the create-maas-db-config mirror Job in
+  # redhat-ods-applications: it reads the referenced CNPG Cluster's
+  # <name>-app bootstrap secret (fqdn-uri preferred) from the database
+  # namespace, writes maas-db-config there, and polls bounded for the
+  # product's startup migration to copy it into the product-created
+  # infrastructure namespace — the migration IS the delivery mechanism, and
+  # the chart never touches that namespace. Rotation after delivery follows
+  # the product-documented manual procedure (update the
+  # infrastructure-namespace Secret, restart maas-api)
   maasDb:
-    create: true
-
-  # Enabled tenant-config hook: a post-install,post-upgrade Job in the release
-  # namespace waits for the product-created MaasTenantConfig/default-tenant
-  # singleton, then merge-patches only the spec block below (privacy-conscious
-  # captureUser false). Requires the rhods-operator MaaS components to reach
-  # Managed; a fresh install may want a longer helm --timeout (10m) while the
-  # operator reconciles. Prerequisite: label the routing namespaces explicitly
-  # (kubectl label ns <ns> maas-gateway-access=true
-  # openshift-ai-inference-access=true) — the Gateway selectors authorize
-  # routing to labeled namespaces only
-  maasTenantConfig:
-    enabled: true
-    spec:
-      telemetry:
-        metrics:
-          captureUser: false
+    wiring: externalCluster
+    externalCluster:
+      # The standalone DB release's namespace and CNPG Cluster name — the
+      # mirror Job reads Secret <name>-app from this namespace
+      namespace: redhat-ai-gateway-database
+      name: maas-postgres
 
 keycloak-auth:
   # cluster-admin flows through the Group subject (default `cluster-admins`,
@@ -105,3 +102,50 @@ keycloak-auth:
   # exercised replacement administrator login — removal is irreversible and
   # Helm rollback/uninstall does not recreate it.
   removeKubeAdmin: false
+
+cert-manager:
+  # Environment passthrough for the cert-manager install folded into this
+  # release. PLACEHOLDER values — the ACME account, Route53 credentials, and
+  # DNS zone are per-environment; fill them in before installing. The ca
+  # issuer family renders by default (ca.enabled), providing the ca-issuer
+  # ClusterIssuer the postgres-cluster Certificates reference. The
+  # cert-manager chart reads global.cluster from this umbrella's global block
+  operatorConfig:
+    # host:port resolvers the DNS01 self-check queries — conjunction
+    # semantics: EVERY listed resolver must actually serve the zone's
+    # records. Fill with resolvers authoritative for your DNS zone
+    dns01RecursiveNameservers:
+      - 1.1.1.1:53
+      - 9.9.9.9:53
+  acme:
+    letsencrypt:
+      server: https://acme-v02.api.letsencrypt.org/directory
+      email: <acme-account-email>
+      solvers:
+        - type: dns
+          dnsConfig:
+            route53:
+              accessKeyID: <aws-access-key-id>
+              hostedZoneID: <route53-hosted-zone-id>
+              region: us-east-2
+              secretAccessKeySecretRef:
+                key: secret-access-key
+                name: acme-letsencrypt-route53-creds
+          dnsZones:
+            # The DNS zone the solver publishes TXT records in — the zone
+            # covering apps.<cluster>.<baseDomain>
+            - example.com
+      secrets:
+        - name: route53-creds
+          stringData:
+            secret-access-key: <aws-secret-access-key>
+  certificates:
+    # ClusterIssuer managed certificates issue from: the openshift-ai
+    # Gateways' Certificates reference it (the openshift-ai chart's default),
+    # and so does the router Certificate below
+    clusterIssuer: letsencrypt
+    router:
+      # Opt-in: a post-install hook patches IngressController/default's
+      # defaultCertificate with the rendered wildcard Certificate for
+      # apps.<cluster>.<baseDomain>
+      managed: true

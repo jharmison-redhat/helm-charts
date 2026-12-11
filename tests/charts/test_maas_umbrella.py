@@ -61,7 +61,7 @@ class UmbrellaFixture(unittest.TestCase):
             os.path.join(keycloak, "charts", "common"),
             dirs_exist_ok=True)
 
-        for name in ("keycloak-auth", "openshift-ai"):
+        for name in ("cert-manager", "keycloak-auth", "openshift-ai"):
             self.stub_chart(os.path.join(subcharts, name))
 
         self.rewrite_dependencies(umbrella, subcharts)
