@@ -32,7 +32,7 @@ database release's namespace, which must exist at apply. Deployment therefore us
    `rhods-operator` (channel `stable-3.5`) is included for the `charts/openshift-ai` chart:
 
    ```
-   helm upgrade --install install-operators charts/install-operators \
+   helm upgrade --install install-operators oci://ghcr.io/jharmison-redhat/helm-charts/install-operators \
        --values examples/maas-umbrella/operator-values.yaml -n install-operators --create-namespace
    ```
 
@@ -70,6 +70,9 @@ database release's namespace, which must exist at apply. Deployment therefore us
    helm upgrade --install maas-umbrella examples/maas-umbrella -n keycloak
    ```
 
+   The umbrella installs from its local path: it is an example that composes the published subcharts, not a published
+   artifact itself.
+
    The RHBK OperatorGroup created by the operator install watches the `keycloak` namespace only, and the operator
    install ensures the namespace. The keycloak chart pins `namespace: keycloak` on every resource it renders, so the
    Keycloak CR, the KeycloakRealmImport, the postgres Cluster and its secrets all co-locate inside the operator's watch
@@ -100,12 +103,13 @@ database release's namespace, which must exist at apply. Deployment therefore us
    install already proved exists:
 
    ```
-   helm upgrade --install maas-models charts/maas-models -n redhat-ods-applications
+   helm upgrade --install maas-models oci://ghcr.io/jharmison-redhat/helm-charts/maas-models -n redhat-ods-applications
    ```
 
-   Configure it through its own values (`charts/maas-models/values.yaml`): `maasTenantConfig.enabled: true` with a
-   `spec` patches the product-created `MaasTenantConfig/default-tenant` singleton, and
-   `llmisvc.routerRoute.create: true` renders the `maas-models-router-route` LLMInferenceServiceConfig preset.
+   Configure it through its own values (the repository's `charts/maas-models/values.yaml` is the shape reference):
+   `maasTenantConfig.enabled: true` with a `spec` patches the product-created `MaasTenantConfig/default-tenant`
+   singleton, and `llmisvc.routerRoute.create: true` renders the `maas-models-router-route` LLMInferenceServiceConfig
+   preset.
 
 MaaS database wiring modes
 ---
