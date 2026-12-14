@@ -1,0 +1,23 @@
+{{- if .Values.subscriptions }}
+{{- range $sub := .Values.subscriptions }}
+---
+apiVersion: maas.opendatahub.io/v1alpha1
+kind: MaaSAuthPolicy
+metadata:
+  name: {{ $sub.name }}-policy
+  namespace: models-as-a-service
+  annotations:
+    openshift.io/description: Auth policy created for subscription "{{ $sub.name }}"
+  labels:
+    {{- include "maas-models.labels" $ | nindent 4 }}
+spec:
+  modelRefs:
+  {{- range $ref := $sub.modelRefs }}
+    - name: {{ $ref.name }}
+      namespace: {{ $ref.namespace }}
+  {{- end }}
+  subjects:
+    groups:
+      {{- toYaml $sub.groups | nindent 6 }}
+{{- end }}
+{{- end }}

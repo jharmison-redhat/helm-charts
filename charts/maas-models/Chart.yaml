@@ -2,13 +2,14 @@ apiVersion: v2
 name: maas-models
 description: >
   MaaS payload for the models release stage: the MaasTenantConfig
-  configuration hook and the LLMInferenceService router-route config preset.
-  Releases into the product's operand namespace after the platform release's
-  DSC is Ready (MaaS enabled) — the post-convergence placement is what keeps
-  its RBAC ordinary and namespace-local.
+  configuration hook, the LLMInferenceService router-route config preset, and
+  the governance surface (MaaSSubscription and MaaSAuthPolicy CRs targeting
+  models by reference). Releases into the product's operand namespace after
+  the platform release's DSC is Ready (MaaS enabled) — the post-convergence
+  placement is what keeps its RBAC ordinary and namespace-local.
 type: application
-version: 0.1.0
-appVersion: 0.1.0
+version: 0.2.0
+appVersion: 0.2.0
 
 dependencies:
   - name: common

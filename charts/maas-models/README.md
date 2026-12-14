@@ -1,8 +1,9 @@
 # maas-models
 
 MaaS payload for the **models release stage** of the RHOAI 3.5 + MaaS split flow (operators → DB standalone → platform →
-models): the MaasTenantConfig configuration hook and the LLMInferenceService router-route config preset. This chart owns
-no database and no platform wiring — those live with the platform release.
+models): the MaasTenantConfig configuration hook, the LLMInferenceService router-route config preset, and the governance
+surface (MaaSSubscription + MaaSAuthPolicy CRs targeting models by reference). This chart owns no database and no
+platform wiring — those live with the platform release.
 
 ## Prerequisites
 
@@ -53,6 +54,10 @@ from the product's shipped `v3-5-4-kserve-config-llm-router-route`, which ships 
 controller's defaults source has no route shape to merge, and a CR carrying only its gateway refs materializes no
 HTTPRoute).
 
+Set `llmisvc.routerRoute.create: true` whenever serving models through the `llmisvc` chart: every CR that chart renders
+carries `spec.baseRefs` naming this preset (both routing modes), so with the default `false` no model gets route rules
+in either mode.
+
 The preset is the default HTTPRoute shape: a catch-all rule routing `/{namespace}/{name}` prefixes to the CR's workload
 Service (`<name>-kserve-workload-svc`, port 8000), with the per-CR parts carried as kserve Go-template actions the
 controller executes at reconciliation.
@@ -80,11 +85,53 @@ surface's concern — a shared preset cannot know the cluster's domain). Per-CR 
 the CR's own spec over its referenced presets, and CRs may reference additional presets for workload-specific template
 and resource shapes.
 
+### Governance surface (`subscriptions`)
+
+Renders `MaaSSubscription` CRs into the product's **`models-as-a-service`** namespace — the pin is hardcoded (the
+product's subscription namespace, where its controller watches), and the release namespace carries no subscription
+objects. Each entry of the `subscriptions` list becomes one CR.
+
+**Targeting contract**: a subscription's `modelRefs[].name` names the **`MaaSModelRef`** object (per the CRD's schema
+description), not the `LLMInferenceService` directly. The `llmisvc` chart names its `MaaSModelRef` after the model
+entry's `name` and points its `spec.modelRef.name` at the same, so `modelRefs[].name` is the `llmisvc` model entry
+`name` — and that entry must set `maasModelRef: true` (the default is `false`) for a `MaaSModelRef` to exist at all.
+`modelRefs[].namespace` is required (the schema has no default namespace) and is the namespace the `llmisvc` release
+rendered the model into. Governance never redefines the model — no image, resources, or routing fields live here; the
+model is defined once in `llmisvc`.
+
+```yaml
+subscriptions:
+  - name: agentic
+    displayName: Agentic workloads # optional; defaults to the name, title-cased
+    modelRefs:
+      - name: gemma-4 # the MaaSModelRef name = the llmisvc model entry name
+        namespace: models # where the llmisvc release rendered the model
+        tokenRateLimits: # rate limits for the targeted model
+          - limit: 50000 # integer tokens per window
+            window: 1m # e.g. 1h, 30m, 600s
+    groups: # owner groups — the paired MaaSAuthPolicy's subjects
+      - name: system:authenticated:oauth
+    priority: 0 # default 0
+```
+
+Every subscription also renders its paired **`MaaSAuthPolicy`**, named `<subscription>-policy` in `models-as-a-service`
+— mirroring the same `modelRefs` (without their `tokenRateLimits`; rate limiting is subscription-side) with
+`spec.subjects.groups` from the subscription's `groups`. Every subscription auto-pairs its auth policy.
+
+The pairing is what activates a model's governance: the MaaS controller marks a targeted model **`GovernanceAttached`**
+when both a subscription and an auth policy reference it.
+
+The CRD schemas of these CRs are not mirrored by chart-side validation — the API server enforces them at apply, and
+published chart versions are live-validated (RHOAI 3.5.x) before push per the repo's versioning discipline.
+
+These are plain release manifests — no RBAC and no hooks — and `helm uninstall` deletes them with the release.
+
 ## Uninstall contract
 
 `helm uninstall` deletes the release-owned objects: the hook Job, its ServiceAccount, the script ConfigMap (release
-namespace), the Role and RoleBinding (`models-as-a-service`), and the llmisvc config preset. Uninstall **never removes
-namespaces** (neither the release namespace nor the product namespaces).
+namespace), the Role and RoleBinding (`models-as-a-service`), the llmisvc config preset, and the MaaSSubscription and
+MaaSAuthPolicy CRs (`models-as-a-service`). Uninstall **never removes namespaces** (neither the release namespace nor
+the product namespaces).
 
 What persists:
 

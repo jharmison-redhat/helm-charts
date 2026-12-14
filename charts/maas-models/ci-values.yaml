@@ -13,3 +13,13 @@ maasTenantConfig:
 llmisvc:
   routerRoute:
     create: true
+subscriptions:
+  - name: ci-subscription
+    modelRefs:
+      - name: ci-model
+        namespace: models
+        tokenRateLimits:
+          - limit: 1000
+            window: 1h
+    groups:
+      - name: system:authenticated:oauth

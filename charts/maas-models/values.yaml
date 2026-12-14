@@ -37,3 +37,28 @@ llmisvc:
     # leaves empty. LLMInferenceService CRs reference it via spec.baseRefs
     # and carry only their router.gateway.refs.
     create: false
+
+# Governance surface: MaaSSubscription CRs in the product's models-as-a-service
+# namespace, each pairing a <name>-policy MaaSAuthPolicy. Entries target
+# MaaSModelRef objects by reference — the llmisvc chart renders one per
+# maas-routed model entry carrying maasModelRef: true, named after the entry's
+# name — and never redefine the model.
+subscriptions: []
+# - name: agentic
+#   # Console display name; defaults to the name, title-cased.
+#   displayName: Agentic workloads
+#   modelRefs:
+#     - name: gemma-4
+#       # The namespace holding the targeted MaaSModelRef — where the llmisvc
+#       # release rendered the model.
+#       namespace: models
+#       # Rate limits for the targeted model: integer limit, window like
+#       # 1h / 30m / 600s.
+#       tokenRateLimits:
+#         - limit: 50000
+#           window: 1m
+#   # Owner groups — the paired MaaSAuthPolicy takes its subjects from this
+#   # list.
+#   groups:
+#     - name: system:authenticated:oauth
+#   priority: 0

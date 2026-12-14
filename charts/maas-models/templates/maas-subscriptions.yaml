@@ -1,0 +1,28 @@
+{{- if .Values.subscriptions }}
+{{- range $sub := .Values.subscriptions }}
+---
+apiVersion: maas.opendatahub.io/v1alpha1
+kind: MaaSSubscription
+metadata:
+  name: {{ $sub.name }}
+  namespace: models-as-a-service
+  annotations:
+    openshift.io/display-name: {{ $sub.displayName | default (replace "-" " " $sub.name | title) | quote }}
+  labels:
+    {{- include "maas-models.labels" $ | nindent 4 }}
+spec:
+  modelRefs:
+  {{- range $ref := $sub.modelRefs }}
+    - name: {{ $ref.name }}
+      namespace: {{ $ref.namespace }}
+      {{- with $ref.tokenRateLimits }}
+      tokenRateLimits:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+  {{- end }}
+  owner:
+    groups:
+      {{- toYaml $sub.groups | nindent 6 }}
+  priority: {{ $sub.priority | default 0 }}
+{{- end }}
+{{- end }}

@@ -3,7 +3,9 @@ off, the MaasTenantConfig hook renders its Job/ServiceAccount/ConfigMap in
 the release namespace with a resourceName-scoped Role/RoleBinding in the
 product's models-as-a-service namespace, the llmisvc router-route preset
 renders the distinctly-named LLMInferenceServiceConfig with its kserve
-template actions preserved literally, and the configure-maas-tenant script
+template actions preserved literally, the governance surface renders a
+MaaSSubscription per entry (each paired with a MaaSAuthPolicy) pinned to
+models-as-a-service, and the configure-maas-tenant script
 passes its smoke set against a fake oc binary."""
 
 import json
@@ -26,6 +28,21 @@ TENANT_HOOK_VALUES = {
 }
 
 PRESET_VALUES = {"llmisvc": {"routerRoute": {"create": True}}}
+
+GROUPED_SUBSCRIPTION_VALUES = {
+    "subscriptions": [{
+        "name": "agentic",
+        "displayName": "Agentic workloads",
+        "modelRefs": [
+            {"name": "gemma-4", "namespace": "models",
+             "tokenRateLimits": [{"limit": 50000, "window": "1m"}]},
+            {"name": "llama-4-scout", "namespace": "models",
+             "tokenRateLimits": [{"limit": 10000, "window": "30m"}]},
+        ],
+        "groups": [{"name": "system:authenticated:oauth"}],
+        "priority": 0,
+    }],
+}
 
 TENANT_HOOK_NAME = "test-release-maas-tenant-config"
 
@@ -129,6 +146,20 @@ class RouterRoutePresetTests(ChartFixture):
         # (the controller derives them from the CR's router.gateway.refs).
         self.assertNotIn("parentRefs",
                          cr["spec"]["router"]["route"]["http"]["spec"])
+
+
+class SubscriptionGovernanceTests(ChartFixture):
+    def test_grouped_subscription_renders_subscription_and_policy(self):
+        by_kind = self.by_kind(self.render(GROUPED_SUBSCRIPTION_VALUES))
+        # The governance surface is plain release manifests: the two CRs are
+        # its only objects (no RBAC, no hooks), pinned to the product's
+        # models-as-a-service namespace.
+        self.assertEqual(sorted(by_kind),
+                         ["MaaSAuthPolicy", "MaaSSubscription"])
+        self.pick(by_kind, "MaaSSubscription", "agentic",
+                  "models-as-a-service")
+        self.pick(by_kind, "MaaSAuthPolicy", "agentic-policy",
+                  "models-as-a-service")
 
 
 class ConfigureTenantScriptTests(ChartFixture):
