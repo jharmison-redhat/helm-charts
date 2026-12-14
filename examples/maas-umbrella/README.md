@@ -67,7 +67,7 @@ database release's namespace, which must exist at apply. Deployment therefore us
 
    ```
    helm dependency build examples/maas-umbrella
-   helm upgrade --install maas-umbrella examples/maas-umbrella -n keycloak
+   helm upgrade --install maas-umbrella examples/maas-umbrella -n platform --create-namespace
    ```
 
    The umbrella installs from its local path: it is an example that composes the published subcharts, not a published
@@ -76,8 +76,9 @@ database release's namespace, which must exist at apply. Deployment therefore us
    The RHBK OperatorGroup created by the operator install watches the `keycloak` namespace only, and the operator
    install ensures the namespace. The keycloak chart pins `namespace: keycloak` on every resource it renders, so the
    Keycloak CR, the KeycloakRealmImport, the postgres Cluster and its secrets all co-locate inside the operator's watch
-   scope whatever the release namespace is — the operand release namespace is free (installing into `keycloak` remains
-   the natural choice).
+   scope. The release namespace is Helm bookkeeping only — the chart's objects are pinned to their component namespaces
+   (`keycloak`, `cert-manager`, `redhat-ods-applications`, `openshift-ingress`, the database namespace), so nothing
+   renders here; `--create-namespace` creates it, and uninstall leaves it behind (empty).
 
    The MaaS wiring completes through the product's own migration: `values.yaml` sets
    `openshift-ai.maasDb.wiring: externalCluster` pointing at install 2's Cluster, and the `create-maas-db-config` mirror
@@ -184,6 +185,6 @@ helm dependency build examples/maas-umbrella
 Lint and render the example:
 
 ```
-helm lint examples/maas-umbrella -n keycloak
-helm template examples/maas-umbrella -n keycloak
+helm lint examples/maas-umbrella -n platform
+helm template examples/maas-umbrella -n platform
 ```
