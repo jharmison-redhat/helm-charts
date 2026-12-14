@@ -62,8 +62,13 @@ Source parity is not a goal — the contract is correct behavior under normal He
 - A pre-delete hook walks back only what the set hook can prove it set (ownership annotations or recorded history on the
   mutated object), never foreign content; objects the hook created are deleted on uninstall only under the same proof.
   Uninstall contracts (what persists, what is walked back, what degrades) are documented in the chart README.
-- Render-time validation closes the rest: invalid compositions (conflicting values, unknown options, cross-value
-  membership failures) fail the render with an actionable message rather than reaching a cluster.
+- Render-time validation is reserved for the chart's own values contract — required keys, enums, mutual exclusions:
+  composition errors in what the user wrote. It never mirrors product CRD schemas; those are enforced by the API server
+  at apply. Shape correctness is proven by defaults/example values in the right schema and types plus a bare/example
+  render being accepted by the API server (live apply) — not by CI schema validation — and tested versions are
+  documentation: chart READMEs record the live-validated product version. This clause is the anti-overfitting guardrail:
+  do not re-accumulate schema-mirror validators or tautological test suites. Existing validators in other charts remain
+  until those surfaces are touched — this sets direction for new work, not a repo-wide simultaneous removal mandate.
 
 ### Release namespace guidance
 
@@ -134,8 +139,14 @@ Non-goals — a test exhibiting one of these is a reason to delete it, not to ke
 - Coverage targets. When in doubt, delete the test.
 
 Per-chart budget: roughly one default render asserting the core object inventory (kinds/names, coarse — not
-field-by-field), the invariant tests, at most one representative render-failure test, and the per-script smoke set.
-A chart exceeding that budget is over-tested by default.
+field-by-field), the invariant tests, at most one representative render-failure test (values-contract validators only),
+and the per-script smoke set. A chart exceeding that budget is over-tested by default.
+
+Schema correctness is proven live, not in CI: defaults/example values in the right schema and types plus a bare/example
+render being accepted by the API server is the proof. The offline suite never mirrors product CRD schemas or asserts
+schema shapes; chart READMEs record the live-validated product version as documentation. Test calibration: a few tests
+survive for tricky shapes and serious regressions, but no suite gets built for the bug history that prompted a change —
+charter-minimal suites are the ceiling.
 
 Rules for keeping the suite honest:
 
