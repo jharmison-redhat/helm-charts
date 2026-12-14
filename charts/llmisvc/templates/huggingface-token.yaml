@@ -1,0 +1,13 @@
+{{- with .Values.servingDefaults.huggingface.token }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: HF_TOKEN
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "llmisvc.labels" (dict "root" $ "name" $.Chart.Name) | nindent 4 }}
+type: Opaque
+data:
+  HF_TOKEN: {{ . | b64enc }}
+{{- end }}

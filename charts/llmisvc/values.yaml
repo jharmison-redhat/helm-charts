@@ -1,0 +1,80 @@
+# One LLMInferenceService is rendered per models[] entry. Every models[]
+# key that also exists under servingDefaults replaces the chart-wide default
+# for that model entirely (no merging); all other keys are model-specific.
+models: []
+# - name: qwen-eval                    # the CR (and MaaSModelRef) name; required
+#   model:
+#     uri: hf://Qwen/Qwen2.5-0.5B-Instruct  # required; passes through as-is
+#     name: qwen2-5-0-5b-instruct      # required; spec.model.name
+#     args: []                         # rendered as VLLM_ADDITIONAL_ARGS
+#   routing: inference                 # inference (default) | maas
+#   maasModelRef: false                # co-located MaaSModelRef; requires maas routing
+#   displayName: ""                    # default: model.name, prettified
+#   replicas: 1                        # fixed replica count; mutually exclusive with scaling
+#   scaling:                           # autoscaling; mutually exclusive with replicas
+#     minReplicas: 1
+#     maxReplicas: 3
+#     wva:
+#       keda:
+#         pollingInterval: 5
+#         cooldownPeriod: 30
+#   image: registry.redhat.io/rhaii/vllm-cuda-rhel9:latest
+#   resources: {}
+#   env: []
+#   annotations: {}
+#   labels: {}
+#   nodeSelector: {}
+#   tolerations: []
+#   modelType: generative
+#   gatewayNamespace: openshift-ingress
+#   baseRefs: [maas-models-router-route]
+
+servingDefaults:
+  # Full image reference; write the wanted tag or digest in the string. The
+  # chart never couples the image to its own appVersion.
+  image: registry.redhat.io/rhaii/vllm-cuda-rhel9
+  resources:
+    limits:
+      cpu: "6"
+      memory: 24Gi
+    requests:
+      cpu: "2"
+      memory: 12Gi
+  env: []
+  annotations: {}
+  labels: {}
+  modelType: generative
+  # Drives security.opendatahub.io/enable-auth on inference-routed models
+  # (true -> "true", false -> "false"); the annotation is absent in maas mode.
+  enableAuth: true
+  genaiAsset:
+    enabled: false
+    # Rendered as the opendatahub.io/genai-use-case annotation when enabled.
+    useCase: chat
+  hardwareProfile:
+    enabled: false
+    name: gpu
+    namespace: redhat-ods-applications
+  router:
+    # Renders a scheduler: {} stub (or the scheduler map) on the CR.
+    createScheduler: false
+    scheduler: {}
+  huggingface:
+    # When set, an HF_TOKEN Secret renders in the release namespace and
+    # models whose uri starts with hf:// receive HF_HUB_OFFLINE=0 and an
+    # envFrom reference to it.
+    token: ""
+  # The product's workload template carries neither of these, and pod
+  # scheduling on GPU nodes fails without them.
+  nodeSelector:
+    node-role.kubernetes.io/gpu: ""
+  tolerations:
+    - key: nvidia.com/gpu
+      operator: Exists
+      effect: NoSchedule
+  # Namespace holding the Gateway objects the router attaches to.
+  gatewayNamespace: openshift-ingress
+  # LLMInferenceServiceConfig presets merged beneath every inference-routed
+  # model (spec.baseRefs); name-only references resolve across namespaces.
+  baseRefs:
+    - maas-models-router-route

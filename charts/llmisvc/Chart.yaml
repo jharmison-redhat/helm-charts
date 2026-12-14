@@ -1,0 +1,12 @@
+---
+apiVersion: v2
+name: llmisvc
+description: >
+  A helm chart to serve models via KServe's LLMInferenceService API: a
+  values-driven model list rendered as serving custom resources for both
+  MaaS-governed and direct-inference consumption.
+type: application
+version: 0.1.0
+appVersion: 3.5.4
+annotations:
+  license: ISC

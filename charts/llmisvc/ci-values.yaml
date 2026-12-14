@@ -1,0 +1,11 @@
+# CI-only placeholder values: the chart's default render is empty (no models
+# declared), which the CI render check treats as a defect. This file declares
+# one representative model so the default-values CI render produces the serving
+# CR. It exists ONLY for that purpose — real installs never reference it. The
+# chart's .helmignore excludes this file from helm package, so it never ships
+# in the published OCI artifact.
+models:
+  - name: ci-placeholder
+    model:
+      uri: hf://example/ci-placeholder
+      name: ci-placeholder

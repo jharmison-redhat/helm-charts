@@ -1,0 +1,23 @@
+{{- range $index, $model := .Values.models }}
+{{- include "llmisvc.models.validated" (dict "index" $index "model" $model) -}}
+{{- $routing := "inference" -}}
+{{- with $model.routing -}}
+{{- $routing = . -}}
+{{- end -}}
+{{- if and (eq $routing "maas") $model.maasModelRef }}
+---
+# spec.modelRef has no namespace field, so the reference is name-only and
+# the MaaSModelRef must co-locate with the LLMInferenceService it targets.
+apiVersion: maas.opendatahub.io/v1alpha1
+kind: MaaSModelRef
+metadata:
+  name: {{ $model.name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "llmisvc.labels" (dict "root" $ "name" $model.name) | nindent 4 }}
+spec:
+  modelRef:
+    kind: LLMInferenceService
+    name: {{ $model.name }}
+{{- end }}
+{{- end }}

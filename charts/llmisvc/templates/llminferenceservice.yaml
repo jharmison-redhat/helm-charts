@@ -1,0 +1,166 @@
+{{- range $index, $model := .Values.models }}
+{{- include "llmisvc.models.validated" (dict "index" $index "model" $model) -}}
+{{- /* Empty per-model lists and maps replace the chart-wide default (they are
+   meaningful values); empty strings fall back to it. */ -}}
+{{- $routing := "inference" -}}
+{{- with $model.routing -}}
+{{- $routing = . -}}
+{{- end -}}
+{{- $image := $.Values.servingDefaults.image -}}
+{{- with $model.image -}}
+{{- $image = . -}}
+{{- end -}}
+{{- $resources := $.Values.servingDefaults.resources -}}
+{{- if hasKey $model "resources" -}}
+{{- $resources = $model.resources -}}
+{{- end -}}
+{{- $env := $.Values.servingDefaults.env -}}
+{{- if hasKey $model "env" -}}
+{{- $env = $model.env -}}
+{{- end -}}
+{{- $annotations := $.Values.servingDefaults.annotations -}}
+{{- if hasKey $model "annotations" -}}
+{{- $annotations = $model.annotations -}}
+{{- end -}}
+{{- $labels := $.Values.servingDefaults.labels -}}
+{{- if hasKey $model "labels" -}}
+{{- $labels = $model.labels -}}
+{{- end -}}
+{{- $nodeSelector := $.Values.servingDefaults.nodeSelector -}}
+{{- if hasKey $model "nodeSelector" -}}
+{{- $nodeSelector = $model.nodeSelector -}}
+{{- end -}}
+{{- $tolerations := $.Values.servingDefaults.tolerations -}}
+{{- if hasKey $model "tolerations" -}}
+{{- $tolerations = $model.tolerations -}}
+{{- end -}}
+{{- $gatewayNamespace := $.Values.servingDefaults.gatewayNamespace -}}
+{{- with $model.gatewayNamespace -}}
+{{- $gatewayNamespace = . -}}
+{{- end -}}
+{{- $baseRefs := $.Values.servingDefaults.baseRefs -}}
+{{- if hasKey $model "baseRefs" -}}
+{{- $baseRefs = $model.baseRefs -}}
+{{- end -}}
+{{- $modelType := $.Values.servingDefaults.modelType -}}
+{{- with $model.modelType -}}
+{{- $modelType = . -}}
+{{- end -}}
+{{- $displayName := $model.model.name | replace "-" " " | title -}}
+{{- with $model.displayName -}}
+{{- $displayName = . -}}
+{{- end -}}
+{{- $needsToken := and $.Values.servingDefaults.huggingface.token (hasPrefix "hf://" $model.model.uri) -}}
+{{- /* The separator's leading newline is emitted as data: the plumbing above
+   ends in trim markers, and a bare --- here would glue onto the previous
+   model's last rendered line. */ -}}
+{{- "\n---" }}
+apiVersion: serving.kserve.io/v1alpha2
+kind: LLMInferenceService
+metadata:
+  name: {{ $model.name }}
+  namespace: {{ $.Release.Namespace }}
+  annotations:
+    openshift.io/display-name: {{ $displayName | quote }}
+    opendatahub.io/model-type: {{ $modelType | quote }}
+    {{- with $.Values.servingDefaults.genaiAsset }}
+    {{- if and .enabled .useCase }}
+    opendatahub.io/genai-use-case: {{ .useCase | quote }}
+    {{- end }}
+    {{- end }}
+    {{- if eq $routing "inference" }}
+    security.opendatahub.io/enable-auth: {{ $.Values.servingDefaults.enableAuth | ternary "true" "false" | quote }}
+    {{- end }}
+    {{- with $.Values.servingDefaults.hardwareProfile }}
+    {{- if .enabled }}
+    opendatahub.io/hardware-profile-name: {{ .name }}
+    opendatahub.io/hardware-profile-namespace: {{ .namespace }}
+    {{- end }}
+    {{- end }}
+    {{- with $annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  labels:
+    {{- include "llmisvc.labels" (dict "root" $ "name" $model.name) | nindent 4 }}
+    opendatahub.io/dashboard: "true"
+    {{- if or $.Values.servingDefaults.genaiAsset.enabled (eq $routing "maas") }}
+    opendatahub.io/genai-asset: "true"
+    {{- end }}
+    {{- with $labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  model:
+    name: {{ $model.model.name }}
+    uri: {{ $model.model.uri }}
+  {{- if hasKey $model "replicas" }}
+  replicas: {{ $model.replicas }}
+  {{- else if hasKey $model "scaling" }}
+  scaling:
+    minReplicas: {{ $model.scaling.minReplicas }}
+    maxReplicas: {{ $model.scaling.maxReplicas }}
+    {{- with $model.scaling.wva }}
+    wva:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+  {{- else }}
+  replicas: 1
+  {{- end }}
+  {{- if $baseRefs }}
+  baseRefs:
+    {{- range $baseRefs }}
+    - name: {{ . }}
+    {{- end }}
+  {{- end }}
+  router:
+    gateway:
+      refs:
+        {{- if eq $routing "maas" }}
+        - name: maas-default-gateway
+        {{- else }}
+        - name: openshift-ai-inference
+        {{- end }}
+          namespace: {{ $gatewayNamespace }}
+    {{- if $.Values.servingDefaults.router.createScheduler }}
+    {{- with $.Values.servingDefaults.router.scheduler }}
+    scheduler:
+      {{- toYaml . | nindent 6 }}
+    {{- else }}
+    scheduler: {}
+    {{- end }}
+    {{- end }}
+  template:
+    containers:
+      - name: main
+        image: {{ $image }}
+        {{- if or $model.model.args $env $needsToken }}
+        env:
+        {{- if $needsToken }}
+          - name: HF_HUB_OFFLINE
+            value: "0"
+        {{- end }}
+        {{- with $model.model.args }}
+          - name: VLLM_ADDITIONAL_ARGS
+            value: >-
+              {{- join " " . | wrap 106 | nindent 14 }}
+        {{- end }}
+        {{- with $env }}
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
+        {{- end }}
+        {{- if $needsToken }}
+        envFrom:
+          - secretRef:
+              name: HF_TOKEN
+        {{- end }}
+        resources:
+          {{- toYaml $resources | nindent 10 }}
+    {{- with $nodeSelector }}
+    nodeSelector:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+    {{- with $tolerations }}
+    tolerations:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+{{- end }}
