@@ -132,7 +132,12 @@ spec:
   template:
     containers:
       - name: main
-        image: {{ $image }}
+        {{- /* The image key is omitted when unset: the preset merge fills
+           omitted keys (the product config supplies the digest-pinned image),
+           and an empty string would win as a user value and block the merge. */}}
+        {{- with $image }}
+        image: {{ . }}
+        {{- end }}
         {{- if or $model.model.args $env $needsToken }}
         env:
         {{- if $needsToken }}
@@ -153,8 +158,10 @@ spec:
           - secretRef:
               name: HF_TOKEN
         {{- end }}
+        {{- with $resources }}
         resources:
           {{- toYaml $resources | nindent 10 }}
+        {{- end }}
     {{- with $nodeSelector }}
     nodeSelector:
       {{- toYaml . | nindent 6 }}

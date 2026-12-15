@@ -18,8 +18,11 @@ models: []
 #       keda:
 #         pollingInterval: 5
 #         cooldownPeriod: 30
-#   image: registry.redhat.io/rhaii/vllm-cuda-rhel9:latest
-#   resources: {}
+#   image: registry.redhat.io/rhaii/vllm-cuda-rhel9:latest   # wins over the preset and servingDefaults
+#   resources:                         # replaces servingDefaults.resources entirely
+#     requests:
+#       cpu: "4"
+#       memory: 8Gi
 #   env: []
 #   annotations: {}
 #   labels: {}
@@ -30,16 +33,23 @@ models: []
 #   baseRefs: [maas-models-router-route]
 
 servingDefaults:
-  # Full image reference; write the wanted tag or digest in the string. The
-  # chart never couples the image to its own appVersion.
-  image: registry.redhat.io/rhaii/vllm-cuda-rhel9
+  # Full image reference. Unset = the preset chain (spec.baseRefs) supplies the
+  # product's preferred digest-pinned serving image through config merge; set
+  # it here (or per model) to pin a specific image. The chart never couples the
+  # image to its own appVersion.
+  # image: registry.redhat.io/rhaii/vllm-cuda-rhel9:3.5
+  # Device allocation is the chart's functional default: the placement pair
+  # below puts the pod on a GPU node, and without an nvidia.com/gpu request it
+  # gets no GPU device (CUDA init fails). The limit is required — GPU devices
+  # are non-overcommitable extended resources, so the API server rejects a
+  # request without an equal limit. CPU/memory sizing is left to the preset
+  # chain or a per-model override — a per-model resources replaces this
+  # entirely (an explicit empty resources means BestEffort).
   resources:
-    limits:
-      cpu: "6"
-      memory: 24Gi
     requests:
-      cpu: "2"
-      memory: 12Gi
+      nvidia.com/gpu: "1"
+    limits:
+      nvidia.com/gpu: "1"
   env: []
   annotations: {}
   labels: {}

@@ -12,8 +12,10 @@ the model with the product's governance layer through a co-located `MaaSModelRef
 - GPU nodes for the default workload placement (see `servingDefaults` below).
 - For `routing: inference`: the `maas-models-router-route` preset (`LLMInferenceServiceConfig`) from the `maas-models`
   chart, which renders only when that release sets `llmisvc.routerRoute.create: true` (default `false`) — the product
-  ships its own router-route preset empty, so a CR carrying only its `router.gateway.refs` materializes no HTTPRoute;
-  every CR carries `spec.baseRefs` pointing at the populated one (both routing modes).
+  also ships populated version-named router-route presets (RHOAI 3.5.6: `v3-5-6-kserve-config-llm-router-route`, with
+  the URLRewrite catch-all shape this preset mirrors), but a CR gets its route rules only from a preset referenced in
+  its `spec.baseRefs`: the CR supplies none itself, and without a populated reference the HTTPRoute never becomes ready
+  (`HTTPRoutesReady`). Every CR carries `spec.baseRefs` pointing at the populated one (both routing modes).
 - For `routing: maas`: the MaaS stack (`maas-default-gateway`, maas-api) and, for governed access, the subscriptions
   surface of the `maas-models` chart — with the same `llmisvc.routerRoute.create: true` requirement as above, since
   without the populated preset no routing mode gets route rules.
@@ -44,9 +46,10 @@ with `NotAllowedByListeners`. See the "Namespace attachment" section of the `ope
 oc label namespace models openshift-ai-inference-access=true maas-gateway-access=true
 ```
 
-The default serving image is `registry.redhat.io/rhaii/vllm-cuda-rhel9` (see `servingDefaults.image`), so the release
-namespace also needs pull credentials for it — for example, copy the cluster pull secret from `openshift-config` into
-the release namespace. The chart renders no pull-secret plumbing of its own.
+The chart renders no serving image of its own: the preset chain referenced by `spec.baseRefs` supplies the product's
+preferred (digest-pinned) serving image from `registry.redhat.io` through config merge, so the release namespace still
+needs pull credentials for that registry — for example, copy the cluster pull secret from `openshift-config` into the
+release namespace. The chart renders no pull-secret plumbing of its own.
 
 ## Surfaces
 
@@ -65,7 +68,7 @@ Each entry renders one `LLMInferenceService` named from the entry. The entry key
 | `displayName`                                                                                                           | `model.name`, prettified | The `openshift.io/display-name` console annotation.                                                                         |
 | `replicas`                                                                                                              | `1`                      | Fixed replica count; mutually exclusive with `scaling`.                                                                     |
 | `scaling`                                                                                                               | —                        | `{minReplicas, maxReplicas, wva}` autoscaling block, rendered verbatim.                                                     |
-| `image`                                                                                                                 | see `servingDefaults`    | Full image reference (tag or digest written inline).                                                                        |
+| `image`                                                                                                                 | unset (preset supplies)  | Full image reference (tag or digest written inline); wins over the preset-supplied image.                                   |
 | `resources`, `env`, `annotations`, `labels`, `nodeSelector`, `tolerations`, `modelType`, `gatewayNamespace`, `baseRefs` | see `servingDefaults`    | Per-model replacement of the chart-wide default.                                                                            |
 
 Every `servingDefaults` key listed above can be replaced per model: a key present on the model entry replaces the
@@ -74,10 +77,15 @@ chart-wide default entirely (no merging). An empty per-model list or map is a re
 
 ### `servingDefaults` — chart-wide defaults
 
-- `image: registry.redhat.io/rhaii/vllm-cuda-rhel9` — the serving container image, pinned explicitly; the chart never
-  couples it to its own `appVersion`.
-- `resources` — the historical defaults: `limits {cpu: "6", memory: 24Gi}`, `requests {cpu: "2", memory: 12Gi}`. Add GPU
-  requests/limits per model as needed.
+- `image` — unset by default: the preset chain (`spec.baseRefs`) supplies the product's preferred digest-pinned serving
+  image through config merge. Set it (or a per-model `image`) to pin a specific image; the chart never couples it to its
+  own `appVersion`.
+- `resources: {requests: {nvidia.com/gpu: "1"}, limits: {nvidia.com/gpu: "1"}}` — device allocation only. The placement
+  pair below puts the pod on a GPU node, and without the device request the container receives no GPU (CUDA
+  initialization fails); the limit is required because GPU devices are non-overcommitable extended resources — the API
+  server rejects a request without an equal limit. CPU/memory sizing is preset/user-owned — with no cpu/memory requests
+  there is no scheduler fit-check to stall on. A per-model `resources` replaces this entirely (an explicit empty
+  `resources` means BestEffort).
 - `tolerations` and `nodeSelector` — the nvidia.com/gpu `NoSchedule` toleration and the `node-role.kubernetes.io/gpu`
   selector, rendered by default on every model: the product's workload template carries neither, and GPU scheduling
   fails without them.
@@ -92,6 +100,11 @@ chart-wide default entirely (no merging). An empty per-model list or map is a re
 - `router.createScheduler`/`router.scheduler` — renders a `scheduler: {}` stub (or the given scheduler map) on the CR.
 - `huggingface.token` — when set, an `HF_TOKEN` Secret renders in the release namespace and models whose `model.uri`
   starts with `hf://` receive `HF_HUB_OFFLINE=0` and an `envFrom` reference to it.
+
+CLI footgun: `helm --set` with quoted literals renders them as part of the value (`--set servingDefaults.image='""'`
+sets a literal `""` string, not an empty value) — use `--set-string servingDefaults.image=` or `--set-json` to clear.
+The `servingDefaults` GPU request/limit default cannot be removed via the CLI; the per-model `resources: {}` escape is
+the documented path to a BestEffort pod.
 
 ### Routing modes
 
@@ -163,6 +176,14 @@ differences:
 - The historical `router.createRoute`/`router.route` values surface is cut — no per-release route values exist; the
   route shape is supplied by the `maas-models-router-route` preset from the `maas-models` chart (see the
   `servingDefaults.baseRefs` default).
+- No serving-image default: the preset chain carries the product's preferred digest-pinned image, and the chart renders
+  an image only when one is set. The historical chart hardcoded a tagless `rhaii/vllm-cuda-rhel9` reference that never
+  worked without a deploy-time tag override.
+- The resources default is the `nvidia.com/gpu: "1"` device request and its required equal limit — the historical
+  cpu/memory requests/limits over-defaulted in both directions: the 12Gi memory request stalled scheduling on smaller
+  GPU nodes, and with no GPU device request anywhere the container would have received no GPU device even after
+  scheduling. The device request fixes that latent allocation bug; cpu/memory sizing belongs to the preset chain or
+  per-model values.
 - The `HF_TOKEN` Secret is an ordinary release manifest (no pre-install hook) and is named to match its own `envFrom`
   reference — the historical chart rendered `<release>-<model>-token` while pointing `envFrom` at a Secret named
   `HF_TOKEN` that it never created.

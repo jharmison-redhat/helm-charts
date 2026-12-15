@@ -6,7 +6,7 @@ description: >
   values-driven model list rendered as serving custom resources for both
   MaaS-governed and direct-inference consumption.
 type: application
-version: 0.1.0
+version: 0.1.1
 appVersion: 3.5.4
 annotations:
   license: ISC

@@ -1,9 +1,10 @@
 """Tests for the llmisvc chart: the default render is empty (no models
 declared), an inference-mode render carries the GPU placement defaults for a
 model with no overrides while a per-model empty list replaces them entirely,
-a maas-routed entry with maasModelRef renders a co-located name-only
-MaaSModelRef, and the incoherent maasModelRef/routing combination fails the
-render."""
+image is preset-delegated (omitted unless set) and the resources default is
+the GPU device request with per-model replacement, a maas-routed entry with
+maasModelRef renders a co-located name-only MaaSModelRef, and the incoherent
+maasModelRef/routing combination fails the render."""
 
 import os
 
@@ -62,6 +63,16 @@ class InferenceModeTests(ChartFixture):
                          DEFAULT_TOLERATIONS)
         self.assertEqual(cr["spec"]["template"]["nodeSelector"],
                          {"node-role.kubernetes.io/gpu": ""})
+        # No image default: the preset chain supplies the product's
+        # digest-pinned image at apply time (an omitted key merges; an empty
+        # string would win as a user value). The resources default is the GPU
+        # device request with its required equal limit — cpu/memory sizing is
+        # preset/user-owned.
+        container = cr["spec"]["template"]["containers"][0]
+        self.assertNotIn("image", container)
+        self.assertEqual(container["resources"],
+                         {"requests": {"nvidia.com/gpu": "1"},
+                          "limits": {"nvidia.com/gpu": "1"}})
         self.assertEqual(cr["spec"]["router"]["gateway"]["refs"],
                          [{"name": "openshift-ai-inference",
                            "namespace": "openshift-ingress"}])
@@ -75,6 +86,40 @@ class InferenceModeTests(ChartFixture):
         self.pick(by_kind, "Secret", "HF_TOKEN", "test-release-ns")
 
 
+class ImageAndResourcesTests(ChartFixture):
+    VALUES = {
+        "models": [
+            {"name": "pinned-image",
+             "model": {"uri": "pvc://pvc/models/m", "name": "m"},
+             "image": "quay.io/example/vllm:custom"},
+            {"name": "sized",
+             "model": {"uri": "pvc://pvc/models/m", "name": "m"},
+             "resources": {"limits": {"memory": "8Gi"},
+                           "requests": {"cpu": "2", "memory": "8Gi"}}},
+            {"name": "besteffort",
+             "model": {"uri": "pvc://pvc/models/m", "name": "m"},
+             "resources": {}},
+        ],
+    }
+
+    def test_per_model_overrides(self):
+        by_kind = self.by_kind(self.render(self.VALUES))
+        containers = {name: self.pick(by_kind, "LLMInferenceService", name,
+                                      "test-release-ns")
+                      ["spec"]["template"]["containers"][0]
+                      for name in ("pinned-image", "sized", "besteffort")}
+        # An explicit per-model image renders verbatim.
+        self.assertEqual(containers["pinned-image"]["image"],
+                         "quay.io/example/vllm:custom")
+        # A per-model resources replaces the GPU-request default entirely.
+        self.assertEqual(containers["sized"]["resources"],
+                         {"limits": {"memory": "8Gi"},
+                          "requests": {"cpu": "2", "memory": "8Gi"}})
+        # An explicit empty resources omits the key (BestEffort, preset
+        # merge semantics apply cleanly).
+        self.assertNotIn("resources", containers["besteffort"])
+
+
 class MaasModeTests(ChartFixture):
     def test_maas_mode_renders(self):
         by_kind = self.by_kind(self.render(MAAS_VALUES))
@@ -85,10 +130,10 @@ class MaasModeTests(ChartFixture):
         self.assertEqual(cr["spec"]["router"]["gateway"]["refs"],
                          [{"name": "maas-default-gateway",
                            "namespace": "openshift-ingress"}])
-        # Both routing modes reference the populated router-route preset —
-        # without it the controller materializes no HTTPRoute (the product
-        # ships its own router-route preset empty) and the MaaS layer cannot
-        # register the model.
+        # Both routing modes reference the populated router-route preset: it
+        # supplies the route rules the CR spec lacks, and a CR must reference
+        # a populated preset for HTTPRoutesReady — without it the MaaS layer
+        # cannot register the model.
         self.assertEqual(cr["spec"]["baseRefs"],
                          [{"name": "maas-models-router-route"}])
         self.assertNotIn("security.opendatahub.io/enable-auth",
