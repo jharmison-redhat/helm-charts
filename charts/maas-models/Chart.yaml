@@ -8,8 +8,8 @@ description: >
   the platform release's DSC is Ready (MaaS enabled) — the post-convergence
   placement is what keeps its RBAC ordinary and namespace-local.
 type: application
-version: 0.2.0
-appVersion: 0.2.0
+version: 0.2.1
+appVersion: 0.2.1
 
 dependencies:
   - name: common

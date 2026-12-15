@@ -1,9 +1,9 @@
 {{- if .Values.llmisvc.routerRoute.create }}
 # Router-route config preset for LLMInferenceService CRs: the default
-# HTTPRoute shape the product's shipped router-route preset leaves empty
-# (v3-5-4-kserve-config-llm-router-route ships with no spec in RHOAI 3.5.4, so
-# the controller's defaults source has nothing to merge and a CR carrying
-# only its router.gateway.refs materializes no HTTPRoute). CRs reference this
+# HTTPRoute shape, mirroring the product's shipped router-route preset
+# (v3-5-6-kserve-config-llm-router-route) — including the catch-all
+# URLRewrite, without which the gateway forwards the full /ns/name/... path
+# to the workload and its OpenAI-compatible routes 404. CRs reference this
 # preset via spec.baseRefs and carry only their router.gateway.refs; the
 # controller merges this preset's route rules beneath them and executes the
 # Go-template actions per-CR at reconciliation. Those actions are
@@ -13,8 +13,8 @@
 apiVersion: serving.kserve.io/v1alpha2
 kind: LLMInferenceServiceConfig
 metadata:
-  # Distinct from the product's preset name — no collision; the product ships
-  # its preset empty and this one provides the defaults.
+  # Distinct from the product's version-named preset names (e.g.
+  # v3-5-6-kserve-config-llm-router-route) — no collision.
   name: maas-models-router-route
   namespace: {{ .Release.Namespace }}
   labels:
@@ -36,6 +36,15 @@ spec:
                     type: PathPrefix
                     value: |-
                       /{{"{{ .ObjectMeta.Namespace }}"}}/{{"{{ .ObjectMeta.Name }}"}}
+              filters:
+                - type: URLRewrite
+                  urlRewrite:
+                    path:
+                      replacePrefixMatch: /
+                      type: ReplacePrefixMatch
+              timeouts:
+                backendRequest: 0s
+                request: 0s
               backendRefs:
                 - kind: Service
                   name: |-

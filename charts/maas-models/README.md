@@ -50,17 +50,19 @@ the expected path.
 ### llmisvc router-route config preset (`llmisvc.routerRoute.create`)
 
 Renders `LLMInferenceServiceConfig` **`maas-models-router-route`** in `redhat-ods-applications` — deliberately distinct
-from the product's shipped `v3-5-4-kserve-config-llm-router-route`, which ships **empty** in RHOAI 3.5.4 (so the
-controller's defaults source has no route shape to merge, and a CR carrying only its gateway refs materializes no
-HTTPRoute).
+from the product's shipped version-named presets (e.g. `v3-5-6-kserve-config-llm-router-route` in RHOAI 3.5.6), whose
+catch-all rule this preset mirrors verbatim (the product's publisher/model-routing rules are not mirrored): the CRs
+rendered by the `llmisvc` chart carry `spec.baseRefs` naming this preset, so it — not the product's version-named preset
+— is the route-shape defaults source the controller merges for them.
 
 Set `llmisvc.routerRoute.create: true` whenever serving models through the `llmisvc` chart: every CR that chart renders
 carries `spec.baseRefs` naming this preset (both routing modes), so with the default `false` no model gets route rules
 in either mode.
 
 The preset is the default HTTPRoute shape: a catch-all rule routing `/{namespace}/{name}` prefixes to the CR's workload
-Service (`<name>-kserve-workload-svc`, port 8000), with the per-CR parts carried as kserve Go-template actions the
-controller executes at reconciliation.
+Service (`<name>-kserve-workload-svc`, port 8000), rewriting the matched prefix to `/` via a URLRewrite filter (the
+product preset's behavior — without it the gateway forwards the full path and the workload's OpenAI-compatible routes
+404). The per-CR parts are carried as kserve Go-template actions the controller executes at reconciliation.
 
 A model CR uses it via `spec.baseRefs` and carries only its `spec.router.gateway.refs` — the controller derives the
 route's parentRefs from them:

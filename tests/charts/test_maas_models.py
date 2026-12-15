@@ -142,6 +142,22 @@ class RouterRoutePresetTests(ChartFixture):
             "name": "{{ ChildName .ObjectMeta.Name `-kserve-workload-svc` }}",
             "port": 8000,
         }])
+        # The catch-all rule rewrites the matched prefix to / (mirroring the
+        # product's shipped preset): without it the gateway forwards the full
+        # /ns/name/... path and the workload's OpenAI-compatible routes 404.
+        self.assertEqual(rule["filters"], [{
+            "type": "URLRewrite",
+            "urlRewrite": {
+                "path": {
+                    "replacePrefixMatch": "/",
+                    "type": "ReplacePrefixMatch",
+                },
+            },
+        }])
+        # The rule mirrors the product's catch-all verbatim, including its
+        # no-timeout declaration.
+        self.assertEqual(rule["timeouts"],
+                         {"backendRequest": "0s", "request": "0s"})
         # Gateway parenting stays per-CR: the preset carries no parentRefs
         # (the controller derives them from the CR's router.gateway.refs).
         self.assertNotIn("parentRefs",
