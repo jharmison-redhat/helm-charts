@@ -12,18 +12,20 @@ Prerequisites
 
 The flow requires the following before the platform install:
 
-- The RHBK, CloudNativePG, cert-manager, and RHOAI (rhods-operator) operators are subscribed and their custom resource
-  definitions are established. The operator install does this: `operator-values.yaml` in this example carries
-  `rhbk-operator` and `cloudnative-pg` entries alongside `openshift-cert-manager-operator` and `rhods-operator` (channel
-  `stable-3.5`) for the `charts/openshift-ai` chart.
+- The RHBK, CloudNativePG, cert-manager, RHOAI (rhods-operator), and Red Hat Connectivity Link (RHC-L) operators are
+  subscribed and their custom resource definitions are established. The operator install does this:
+  `operator-values.yaml` in this example carries `rhbk-operator` and `cloudnative-pg` entries alongside
+  `openshift-cert-manager-operator`, `rhods-operator` (channel `stable-3.5`) for the `charts/openshift-ai` chart, and
+  `rhcl-operator` (v1.4.3, namespace `kuadrant-system`) for the `charts/kuadrant` chart.
 - Namespace `keycloak` is ensured by the operator install: the `install-operators` chart creates it by hook when absent.
 
 Four-install flow
 ---
 
 OLM makes the custom resources required by the operand charts (`Keycloak`, `KeycloakRealmImport`, CloudNativePG
-`Cluster`) available only after the operators are installed, and a helm-native install cannot order a Subscription and
-its operand CR in one release; the platform release's MaaS wiring likewise renders RBAC and a hook Job against the
+`Cluster`, and Kuadrant's `Kuadrant`/`Authorino`) available only after the operators are installed, and a helm-native
+install cannot order a Subscription and its operand CR in one release; the platform release's MaaS wiring likewise
+renders RBAC and a hook Job against the
 database release's namespace, which must exist at apply. Deployment therefore uses four installs:
 
 1. **Operator install** — the `install-operators` chart, one release covering all OLM operators via its `operators` map.
@@ -62,8 +64,9 @@ database release's namespace, which must exist at apply. Deployment therefore us
    namespace is helm-created, ownership-free, and survives uninstall (helm never deletes namespaces).
 
 3. **Platform install** — this umbrella chart, which deploys `keycloak` (with its `postgres-cluster` dependency),
-   `keycloak-auth`, `openshift-ai` (the DataScienceCluster with MaaS enabled), and `cert-manager` (the `ca-issuer`
-   ClusterIssuer, the Let's Encrypt wildcard, and cluster trust):
+   `keycloak-auth`, `openshift-ai` (the DataScienceCluster with MaaS enabled), `cert-manager` (the `ca-issuer`
+   ClusterIssuer, the Let's Encrypt wildcard, and cluster trust), and `kuadrant` (the `Kuadrant` singleton and the
+   `Authorino` instance with listener TLS):
 
    ```
    helm dependency build examples/maas-umbrella
@@ -77,8 +80,16 @@ database release's namespace, which must exist at apply. Deployment therefore us
    install ensures the namespace. The keycloak chart pins `namespace: keycloak` on every resource it renders, so the
    Keycloak CR, the KeycloakRealmImport, the postgres Cluster and its secrets all co-locate inside the operator's watch
    scope. The release namespace is Helm bookkeeping only — the chart's objects are pinned to their component namespaces
-   (`keycloak`, `cert-manager`, `redhat-ods-applications`, `openshift-ingress`, the database namespace), so nothing
-   renders here; `--create-namespace` creates it, and uninstall leaves it behind (empty).
+   (`keycloak`, `cert-manager`, `redhat-ods-applications`, `openshift-ingress`, `kuadrant-system`, the database
+   namespace), so nothing renders here; `--create-namespace` creates it, and uninstall leaves it behind (empty).
+
+   The `kuadrant` subchart is a MaaS governance prerequisite, not an optional enforcement layer: the MaaS machinery's
+   policy outputs are Kuadrant custom resources (the gateway and inference AuthPolicies, the gateway and model
+   TokenRateLimitPolicies), which the Kuadrant singleton actuates. A platform install without that instance still
+   renders the policy objects — they wait inert, and MaaS governance cannot function. The subchart renders the
+   singleton and the Authorino authorization instance into `kuadrant-system`, the namespace the RHC-L operator
+   Subscription from install 1 watches, so the operator install (and its established CRDs) is the subchart's
+   prerequisite; the subchart defaults match that install's namespace and need no overrides here.
 
    The MaaS wiring completes through the product's own migration: `values.yaml` sets
    `openshift-ai.maasDb.wiring: externalCluster` pointing at install 2's Cluster, and the `create-maas-db-config` mirror

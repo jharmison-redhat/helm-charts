@@ -149,3 +149,10 @@ cert-manager:
       # defaultCertificate with the rendered wildcard Certificate for
       # apps.<cluster>.<baseDomain>
       managed: true
+
+# The kuadrant subchart needs no overrides here: it renders the Kuadrant
+# singleton and the Authorino instance (with the annotated authorization
+# Service) into its kuadrant-system default, matching the rhcl-operator
+# Subscription namespace the operator install uses (operator-values.yaml).
+# It is a MaaS governance prerequisite, not an optional enforcement layer —
+# see the README.

@@ -5,7 +5,7 @@ description: >-
   repository as subchart dependencies with values overlays. Pairs with a separate install-operators release — see
   operator-values.yaml and the README.
 type: application
-version: 0.6.0
+version: 0.7.0
 dependencies:
   - name: keycloak
     repository: oci://ghcr.io/jharmison-redhat/helm-charts
@@ -19,3 +19,6 @@ dependencies:
   - name: cert-manager
     repository: oci://ghcr.io/jharmison-redhat/helm-charts
     version: ">=0.3.6 <0.4.0"
+  - name: kuadrant
+    repository: oci://ghcr.io/jharmison-redhat/helm-charts
+    version: ">=0.1.4 <0.2.0"

@@ -73,3 +73,17 @@ Real defaults live in `values.yaml` and are overridable by the consumer. Notable
   `activeDeadlineSeconds` covers the hook's worst case: four operators waiting up to the CSV deadline each (4×120s), the
   rollout timeout, plus a 30s margin — 810s at the defaults
 - `global.toolsImage` — image for the restart Job container
+
+Tested versions
+---------------
+
+Chart 0.1.4 was live-validated on 2026-12-15 against the Red Hat Connectivity Link v1.4.3 operator family (the
+`rhcl-operator` and authorino-operator CSVs installed by the `install-operators` chart into `kuadrant-system`). The
+install reconciled both custom resources — the `Authorino` instance reached `Ready`/`Provisioned` and the
+`authorino-server-cert` serving certificate was issued about a minute after install — and enforcement verified end to
+end: the MaaS gateway's AuthPolicy flipped to `Enforced=True` and the platform's `MaaSAuthPolicy` and
+TokenRateLimitPolicy objects reached `Ready` seconds after install, with the authorino operator adopting the pre-created
+annotated Service (no `FailedCreate` events, no duplicate Service). Chart 0.1.4 is content-identical to 0.1.3 apart from
+the version and README bump: the enforcement flips, the serving-certificate issuance, and the Service adoption above
+were gathered on the standalone 0.1.3 install, and the umbrella's revision-2 upgrade exercised the 0.1.4 content live —
+re-creating the custom resources under umbrella ownership with enforcement re-flipped and purely-additive drift.
