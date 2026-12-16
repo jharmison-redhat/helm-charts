@@ -1,0 +1,48 @@
+{{- if and .Values.kuadrant.create .Values.authorino.overwrite }}
+{{- /* The hook Jobs read and patch the authorino-operator-created Deployment,
+so the write surface is resourceName-scoped to exactly that object. The
+chart never creates or deletes the Deployment, so no broader grant exists:
+create and delete are the grants RBAC cannot scope by name, and this surface
+needs neither. */}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: authorino-patch
+  namespace: {{ .Values.kuadrant.namespace }}
+  labels:
+    {{- include "kuadrant.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: authorino-patch
+  namespace: {{ .Values.operatorNamespace }}
+  labels:
+    {{- include "kuadrant.labels" . | nindent 4 }}
+rules:
+  - apiGroups:
+      - apps
+    resources:
+      - deployments
+    resourceNames:
+      - authorino
+    verbs:
+      - get
+      - patch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: authorino-patch
+  namespace: {{ .Values.operatorNamespace }}
+  labels:
+    {{- include "kuadrant.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: authorino-patch
+subjects:
+  - kind: ServiceAccount
+    name: authorino-patch
+    namespace: {{ .Values.kuadrant.namespace }}
+{{- end }}

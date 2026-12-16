@@ -1,0 +1,45 @@
+{{- if and .Values.kuadrant.create .Values.authorino.overwrite }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: authorino-patch-set
+  namespace: {{ .Values.kuadrant.namespace }}
+  labels:
+    {{- include "kuadrant.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  backoffLimit: 4
+  # Bounds the whole hook run: the script waits up to the Deployment-wait
+  # deadline for the operator to create the authorino Deployment, then spends
+  # a 60s margin covering the bounded conflict-retry rounds of the
+  # conditional write (a retry chain that exhausts backoffLimit can hit this
+  # deadline; a wedged pod is killed by it either way).
+  activeDeadlineSeconds: {{ add .Values.authorinoPatch.deploymentWaitTimeoutSeconds 60 }}
+  template:
+    spec:
+      serviceAccountName: authorino-patch
+      restartPolicy: Never
+      containers:
+        - name: authorino-patch-set
+          image: {{ .Values.global.toolsImage }}
+          imagePullPolicy: IfNotPresent
+          workingDir: /app
+          securityContext:
+            {{- include "common.hook-security-context" . | nindent 12 }}
+          command: ["/app/authorino-patch-set.sh"]
+          env:
+            - name: DEPLOYMENT_WAIT_TIMEOUT_SECONDS
+              value: {{ .Values.authorinoPatch.deploymentWaitTimeoutSeconds | quote }}
+            - name: DEPLOYMENT_POLL_INTERVAL_SECONDS
+              value: {{ .Values.authorinoPatch.deploymentPollIntervalSeconds | quote }}
+          volumeMounts:
+            - name: authorino-patch-config
+              mountPath: /app
+      volumes:
+        - name: authorino-patch-config
+          configMap:
+            name: authorino-patch-config
+            defaultMode: 493
+{{- end }}

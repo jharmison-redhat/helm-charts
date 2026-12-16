@@ -1,0 +1,32 @@
+{{- if and .Values.kuadrant.create .Values.authorino.overwrite }}
+{{- /* The authorino Deployment is created and owned by the authorino-operator
+from this chart's Authorino custom resource, so it is never a release
+manifest: the hook Jobs apply the chart's resource posture to it. The
+authorino-patch-config ConfigMap carries the shared conditional-write
+preamble, the bounded-wait helper, the set/remove scripts, and the desired
+managed fields; it is gated alongside the Jobs and the authorino-patch RBAC
+on the same condition that renders the Authorino custom resource — a
+hands-off chart (an existing RHCL deployment managing the stack) patches
+nothing. The files/authorino-patch/ scripts are referenced by explicit
+Get calls so the root-level files/* glob of the restart surface cannot
+absorb them. */}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: authorino-patch-config
+  namespace: {{ .Values.kuadrant.namespace }}
+  labels:
+    {{- include "kuadrant.labels" . | nindent 4 }}
+data:
+  hook-preamble.sh: |-
+    {{- include "common.hook-preamble" . | nindent 4 }}
+  wait-for.sh: |-
+    {{- include "common.wait-for" . | nindent 4 }}
+  authorino-patch-set.sh: |-
+    {{- tpl (.Files.Get "files/authorino-patch/authorino-patch-set.sh") $ | nindent 4 }}
+  authorino-patch-remove.sh: |-
+    {{- tpl (.Files.Get "files/authorino-patch/authorino-patch-remove.sh") $ | nindent 4 }}
+  authorino.json: |-
+    {{- dict "resources" .Values.authorinoPatch.resources
+             "env" .Values.authorinoPatch.env | toJson | nindent 4 }}
+{{- end }}

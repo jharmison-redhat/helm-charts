@@ -33,13 +33,19 @@ authorino:
   overwrite: true
   serviceTls: true
   spec:
+    # Hardened posture (mirrors the reference gitops deployment): the
+    # single-replica default OOMs chronically under the MaaS gateway's
+    # authorization traffic.
+    replicas: 3
+    clusterWide: true
+    evaluatorCacheSize: 32
     listener:
       tls:
         certSecretRef:
           name: authorino-server-cert
         enabled: true
-    # The authorino-operator v1.4.3 CRD requires spec to carry both listener
-    # and oidcServer, each with a tls object. The RHOAI MaaS guide enables
+    # The authorino-operator CRD (the 1.4 and 1.5 families alike) requires
+    # spec to carry both listener and oidcServer, each with a tls object. The RHOAI MaaS guide enables
     # TLS for the Authorino listener only; the Kuadrant operator auto-creates
     # the Authorino CR with oidcServer.tls.enabled set to false — an empty
     # tls object defaults enabled to true in the operator, which then fails
@@ -49,3 +55,53 @@ authorino:
     oidcServer:
       tls:
         enabled: false
+
+# The authorino Deployment is created and owned by the authorino-operator
+# from the Authorino custom resource above — it is never a release manifest,
+# and it outlives the release (the operator deletes it only when the
+# Authorino custom resource goes). This chart's resource posture for it is
+# applied by a conditional-write hook pair on the repo's platform-object
+# ownership rules: the set hook (post-install,post-upgrade) waits for the
+# Deployment, patches ONLY the managed field surfaces of its `authorino`
+# container — the `resources` object and the GOMEMLIMIT entry of `env` —
+# recording each changed field's pre-existing value in a proof annotation
+# (earliest observed state wins, so operator drift and re-patching never
+# lose the original prior), and re-patches by value only on drift. The
+# remove hook (pre-delete) restores the recorded priors; the Deployment
+# itself is never created or deleted by this chart.
+authorinoPatch:
+  # Bounded wait for the authorino-operator to create the Deployment from
+  # the rendered Authorino custom resource, in seconds: the deadline for the
+  # Deployment (with its `authorino` container) to exist, and the poll
+  # interval between checks.
+  deploymentWaitTimeoutSeconds: 120
+  deploymentPollIntervalSeconds: 5
+  # The container resources the set hook applies by value. The whole
+  # `resources` object is one managed surface: a recorded prior restores it
+  # wholesale on uninstall.
+  #
+  # CONSERVATIVE DEFAULTS — first-principles sizing, NOT oc-top-grounded: no
+  # metrics-server ran in the validation environment, so these numbers are
+  # reasoned from the mechanism rather than observed usage. They are
+  # memory-anchored on that mechanism: the evaluator cache is fixed at
+  # 32 MB (the thrash source the reference gitops deployment diagnosed) and
+  # Go's soft memory limit (GOMEMLIMIT below) is what actually controls the
+  # footprint — the gitops OOM story was unbounded GC at defaults.
+  # GOMEMLIMIT sits just under the limit (1800MiB of 2048MiB, ≈87.9%),
+  # mirroring the live-proven posture's 21GiB of 24Gi (exactly 87.5%) so the
+  # GC trips before the hard cgroup limit. The
+  # LIVE-PROVEN posture is the expanded sizing (24Gi limit / 8Gi request /
+  # GOMEMLIMIT=21GiB): expand via values on beefy clusters for multi-user
+  # production scale — see the README's sizing guidance.
+  resources:
+    limits:
+      memory: 2Gi
+    requests:
+      memory: 1Gi
+  # Env entries the set hook applies to the container's `env` list, matched
+  # by `name`: the entry is set by value and every foreign entry is
+  # preserved in place (the prior value of each managed name is recorded for
+  # the walk-back).
+  env:
+    - name: GOMEMLIMIT
+      value: 1800MiB

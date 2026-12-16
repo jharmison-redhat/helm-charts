@@ -1,0 +1,38 @@
+{{- if and .Values.kuadrant.create .Values.authorino.overwrite }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: authorino-patch-remove
+  namespace: {{ .Values.kuadrant.namespace }}
+  labels:
+    {{- include "kuadrant.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-delete
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  backoffLimit: 4
+  # The remove hook waits for nothing: it performs at most one conditional
+  # write (read, compute, patch), so a margin over the bounded conflict-retry
+  # rounds is its whole budget beyond a wedged-pod kill.
+  activeDeadlineSeconds: 120
+  template:
+    spec:
+      serviceAccountName: authorino-patch
+      restartPolicy: Never
+      containers:
+        - name: authorino-patch-remove
+          image: {{ .Values.global.toolsImage }}
+          imagePullPolicy: IfNotPresent
+          workingDir: /app
+          securityContext:
+            {{- include "common.hook-security-context" . | nindent 12 }}
+          command: ["/app/authorino-patch-remove.sh"]
+          volumeMounts:
+            - name: authorino-patch-config
+              mountPath: /app
+      volumes:
+        - name: authorino-patch-config
+          configMap:
+            name: authorino-patch-config
+            defaultMode: 493
+{{- end }}
