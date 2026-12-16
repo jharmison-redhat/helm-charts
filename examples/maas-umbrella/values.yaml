@@ -150,9 +150,27 @@ cert-manager:
       # apps.<cluster>.<baseDomain>
       managed: true
 
-# The kuadrant subchart needs no overrides here: it renders the Kuadrant
-# singleton and the Authorino instance (with the annotated authorization
-# Service) into its kuadrant-system default, matching the rhcl-operator
-# Subscription namespace the operator install uses (operator-values.yaml).
-# It is a MaaS governance prerequisite, not an optional enforcement layer —
-# see the README.
+# The kuadrant subchart renders the Kuadrant singleton and the hardened
+# Authorino instance (three replicas, cluster-wide configuration watch,
+# 32MiB evaluator cache, listener TLS via the annotated authorization
+# Service, and the conditional-write hook pair that applies the resource
+# posture to the operator-created authorino Deployment) into its
+# kuadrant-system default, matching the rhcl-operator Subscription namespace
+# the operator install uses (operator-values.yaml). It is a MaaS governance
+# prerequisite, not an optional enforcement layer — see the README.
+#
+# The authorino Deployment's resource posture is expanded here from the
+# chart's conservative defaults to the gitops-reference sizing for very
+# beefy hardware — the posture live-proven on this platform (10/10 gateway
+# completions, zero bare-503s, after the chronic OOM the reference gitops
+# deployment diagnosed at its own default posture under multi-user load):
+kuadrant:
+  authorinoPatch:
+    resources:
+      limits:
+        memory: 24Gi
+      requests:
+        memory: 8Gi
+    env:
+      - name: GOMEMLIMIT
+        value: 21GiB

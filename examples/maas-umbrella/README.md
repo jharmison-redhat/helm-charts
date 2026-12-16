@@ -16,7 +16,12 @@ The flow requires the following before the platform install:
   subscribed and their custom resource definitions are established. The operator install does this:
   `operator-values.yaml` in this example carries `rhbk-operator` and `cloudnative-pg` entries alongside
   `openshift-cert-manager-operator`, `rhods-operator` (channel `stable-3.5`) for the `charts/openshift-ai` chart, and
-  `rhcl-operator` (v1.4.3, namespace `kuadrant-system`) for the `charts/kuadrant` chart.
+  `rhcl-operator` (the `stable-1.5` channel pinned to `rhcl-operator.v1.5.1` with `AUTH_SERVICE_TIMEOUT: 10s`,
+  namespace `kuadrant-system`) for the `charts/kuadrant` chart. Upgrading a 1.4.3-era install to 1.5.1 walks through
+  the intermediate CSVs `v1.4.4` and `v1.5.0`, and each hop's InstallPlan needs approval before the next resolves —
+  widen `approveCSVs` in `operator-values.yaml` per hop or approve manually
+  (`oc patch installplan <name> --type merge --patch '{"spec":{"approved":true}}'`); fresh installs start at the
+  pinned `rhcl-operator.v1.5.1` and skip the walk.
 - Namespace `keycloak` is ensured by the operator install: the `install-operators` chart creates it by hook when absent.
 
 Four-install flow
@@ -87,9 +92,16 @@ database release's namespace, which must exist at apply. Deployment therefore us
    policy outputs are Kuadrant custom resources (the gateway and inference AuthPolicies, the gateway and model
    TokenRateLimitPolicies), which the Kuadrant singleton actuates. A platform install without that instance still
    renders the policy objects — they wait inert, and MaaS governance cannot function. The subchart renders the
-   singleton and the Authorino authorization instance into `kuadrant-system`, the namespace the RHC-L operator
+   singleton and the hardened Authorino authorization instance (three replicas, cluster-wide configuration watch,
+   32MiB evaluator cache, listener TLS) into `kuadrant-system`, the namespace the RHC-L operator
    Subscription from install 1 watches, so the operator install (and its established CRDs) is the subchart's
-   prerequisite; the subchart defaults match that install's namespace and need no overrides here.
+   prerequisite; the subchart defaults match that install's namespace and need no overrides here. The subchart's
+   resource posture for the operator-created authorino Deployment (memory limits/requests and `GOMEMLIMIT`) is applied
+   by a conditional-write hook pair — proof-annotated, with a pre-delete walk-back that restores the recorded priors —
+   never by a release manifest (see the `charts/kuadrant` README for the full takeover and uninstall contract). The
+    umbrella expands that posture from the chart's conservative defaults to the gitops-reference sizing (limits 24Gi /
+    requests 8Gi, `GOMEMLIMIT=21GiB`) — the beefy-cluster posture live-proven on this platform, carried as this
+    example's `kuadrant.authorinoPatch` values.
 
    The MaaS wiring completes through the product's own migration: `values.yaml` sets
    `openshift-ai.maasDb.wiring: externalCluster` pointing at install 2's Cluster, and the `create-maas-db-config` mirror

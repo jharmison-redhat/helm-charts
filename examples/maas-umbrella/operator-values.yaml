@@ -20,15 +20,28 @@ operators:
     catalog: certified-operators
 
   rhcl-operator:
-    channel: stable
+    # Pin the RHC-L operator family to the 1.5 patch line: the stable-1.5
+    # channel with an explicit startingCSV holds the Subscription to
+    # rhcl-operator.v1.5.1 (the wasm-shim fix class for the gateway's
+    # bare-503 trap). AUTH_SERVICE_TIMEOUT mirrors the reference gitops
+    # deployment's 10s authorization-service timeout (the default 2s sheds
+    # auth requests under gateway load).
+    #
+    # Upgrading a 1.4.3-era install to 1.5.1 walks through the intermediate
+    # CSVs v1.4.4 and v1.5.0, and each hop's InstallPlan needs approval
+    # before the next resolves — widen `approveCSVs` here per hop, or approve
+    # manually with `oc patch installplan <name> --type merge --patch
+    # '{"spec":{"approved":true}}'`. Fresh installs start at the pinned CSV
+    # and skip the walk.
+    channel: stable-1.5
     namespace: kuadrant-system
     ownSubscription: false
     installPlanApproval: Manual
-    startingCSV: rhcl-operator.v1.4.3
+    startingCSV: rhcl-operator.v1.5.1
     operatorGroup:
       enabled: true
     env:
-      AUTH_SERVICE_TIMEOUT: 2s
+      AUTH_SERVICE_TIMEOUT: 10s
 
   leader-worker-set:
     channel: stable-v1.0

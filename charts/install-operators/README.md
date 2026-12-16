@@ -50,17 +50,18 @@ An example `values.yaml` you could use to actuate some of these features would l
 ```yaml
 operators:
   rhcl-operator: # pin to a very specific version, in a specific namespace, with an env var and all-namespaces RBAC
-    channel: stable
+    # Fresh installs start at the pinned CSV and skip the 1.4→1.5 upgrade walk.
+    channel: stable-1.5
     namespace: kuadrant-system
     ownSubscription: true
     installPlanApproval: Manual
-    startingCSV: rhcl-operator.v1.3.4
+    startingCSV: rhcl-operator.v1.5.1
     approveCSVs:
-      - rhcl-operator.v1.3.4
+      - rhcl-operator.v1.5.1
     operatorGroup:
       enabled: true
     env:
-      AUTH_SERVICE_TIMEOUT: 2s
+      AUTH_SERVICE_TIMEOUT: 10s
   cloudnative-pg: # install an operator into openshift-operators, with Automatic updates, for all namespaces from an alternate catalog
     channel: stable-v1
     catalog: certified-operators
@@ -93,8 +94,8 @@ namespace alike. The chart cannot be installed into the `default` namespace: tha
 SCC, so the UID-less non-root proof falls through to the stock image's root user and the hook pods are rejected. Every
 hook Job in this repo's charts runs the shared `global.toolsImage`, which defaults to the image served by the cluster's
 internal registry (`image-registry.openshift-image-registry.svc:5000/openshift/tools:latest`) — override it via
-`global.toolsImage` on clusters where that image is not present, disconnected clusters for example.
-Co-locating the release with an operators' namespace suits single-namespace topologies (for example
+`global.toolsImage` on clusters where that image is not present, disconnected clusters for example. Co-locating the
+release with an operators' namespace suits single-namespace topologies (for example
 `helm install <name> charts/install-operators -n openshift-storage`); otherwise use any existing namespace. Installing
 into a namespace created by `--create-namespace` or pre-created manually takes the ensure hook's merge path: the chart's
 labels land, and the chart's creation-proof annotation exists only on namespaces the hook creates itself (informational
