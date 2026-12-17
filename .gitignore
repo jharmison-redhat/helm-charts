@@ -6,3 +6,7 @@ examples/**/charts/
 
 # Python bytecode caches
 __pycache__/
+
+# Useful temporary directory
+tmp/*
+!tmp/.gitkeep
