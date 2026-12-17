@@ -51,36 +51,11 @@ operators:
       targetNamespaces:
         - openshift-lws-operator
 
-  nfd:
-    channel: stable
-    namespace: openshift-nfd
-    namespaceLabels:
-      openshift.io/cluster-monitoring: "true"
-      pod-security.kubernetes.io/audit: privileged
-      pod-security.kubernetes.io/warn: privileged
-    operatorGroup:
-      enabled: true
-      targetNamespaces:
-        - openshift-nfd
-
   openshift-cert-manager-operator:
     channel: stable-v1
     namespace: cert-manager-operator
     operatorGroup:
       enabled: true # AllNamespaces scope — no targetNamespaces
-
-  gpu-operator-certified:
-    channel: v26.3
-    namespace: nvidia-gpu-operator
-    catalog: certified-operators
-    namespaceLabels:
-      openshift.io/cluster-monitoring: "true"
-      pod-security.kubernetes.io/audit: privileged
-      pod-security.kubernetes.io/warn: privileged
-    operatorGroup:
-      enabled: true
-      targetNamespaces:
-        - nvidia-gpu-operator
 
   rhods-operator:
     channel: stable-3.5

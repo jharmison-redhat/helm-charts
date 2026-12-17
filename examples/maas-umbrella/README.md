@@ -12,8 +12,8 @@ Prerequisites
 
 The flow requires the following before the platform install:
 
-- The RHBK, CloudNativePG, cert-manager, RHOAI (rhods-operator), and Red Hat Connectivity Link (RHC-L) operators are
-  subscribed and their custom resource definitions are established. The operator install does this:
+- The RHBK, CloudNativePG, cert-manager, LeaderWorkerSet, RHOAI (rhods-operator), and Red Hat Connectivity Link (RHC-L)
+  operators are subscribed and their custom resource definitions are established. The operator install does this:
   `operator-values.yaml` in this example carries `rhbk-operator` and `cloudnative-pg` entries alongside
   `openshift-cert-manager-operator`, `rhods-operator` (channel `stable-3.5`) for the `charts/openshift-ai` chart, and
   `rhcl-operator` (the `stable-1.5` channel pinned to `rhcl-operator.v1.5.1` with `AUTH_SERVICE_TIMEOUT: 10s`, namespace
@@ -35,8 +35,9 @@ uses four installs:
 
 1. **Operator install** — the `install-operators` chart, one release covering all OLM operators via its `operators` map.
    `operator-values.yaml` in this example pairs with it for the operators required by the charts of this repository
-   (RHBK, CloudNativePG, cert-manager, Red Hat Connectivity Link, LeaderWorkerSet, NFD, and NVIDIA GPU Operator);
-   `rhods-operator` (channel `stable-3.5`) is included for the `charts/openshift-ai` chart:
+   (RHBK, CloudNativePG, cert-manager, Red Hat Connectivity Link, and LeaderWorkerSet); `rhods-operator` (channel
+   `stable-3.5`) is included for the `charts/openshift-ai` chart — the GPU addon's operator prerequisites are not
+   covered here, the `nvidia-gpu-enablement` chart stages them (see Adding GPU nodes below):
 
    ```
    helm upgrade --install install-operators oci://ghcr.io/jharmison-redhat/helm-charts/install-operators \
@@ -141,8 +142,13 @@ Optional add-on for AWS clusters: dedicated NVIDIA GPU worker nodes for model se
 `aws-nvidia-gpu-machinesets` chart (real, billable GPU instances — nothing is billable until a machine actually
 launches) and configured by the standalone `nvidia-gpu-enablement` chart (the NodeFeatureDiscovery and GPU Operator
 custom resources). Neither chart is a subchart dependency of this umbrella: both are standalone releases installed after
-the platform install, in the order below. Their operator prerequisites are already shipped by install 1 (the `nfd` and
-`gpu-operator-certified` entries in `operator-values.yaml`).
+the platform install, in the order below. Their operator prerequisites are NOT shipped by install 1 — the
+`nvidia-gpu-enablement` chart stages the exact `install-operators` values for them as
+`charts/nvidia-gpu-enablement/install-operators-values.yaml` (helmignored, not packaged). Install the operators with
+that values file from a checkout, or with the equivalent inline `--set-json` form from the enablement README's "Operator
+prerequisites" section; for an umbrella install that already created the `install-operators` release, `helm upgrade`
+that same release merging the staged file in (`--reuse-values`), and wait for both operators' CSVs to report `Succeeded`
+before the enablement install.
 
 The values the machinesets chart requires are discovered from the cluster, not guessed:
 
@@ -177,8 +183,8 @@ desiredReplicas: 1             # per the pinned zone (see capacity probing below
 `g6.xlarge` (NVIDIA L4, 24 GB) suffices for small-model serving — the charts' validation used Qwen2.5-0.5B with one GPU
 per model — while larger models need the VRAM and GPU count to match.
 
-Install the pair in order — machinesets first, then enablement, which assumes the NFD and NVIDIA GPU operators shipped
-by install 1:
+Install the pair in order — machinesets first, then enablement, which requires the NFD and NVIDIA GPU operators
+installed per the prerequisite flow above:
 
 ```
 helm upgrade --install aws-nvidia-gpu-machinesets \
