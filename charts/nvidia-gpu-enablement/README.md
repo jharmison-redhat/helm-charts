@@ -12,25 +12,11 @@ chart is deployed — it renders the `NodeFeatureDiscovery` and `ClusterPolicy` 
 Operator prerequisites
 ----------------------
 
-The chart carries the exact `install-operators` values for its operator prerequisites as `install-operators-values.yaml`
-alongside the chart. The file is listed in the chart's `.helmignore` (not packaged — Helm cannot reference a file inside
-one chart as values for another chart's install), so the `--values` form below serves git-checkout users and the
-`--set-json` form serves OCI-only users. One install-operators release per cluster, never a second: OperatorGroups are
-release manifests, so a second release's install fails on helm ownership rejection of the same-named objects.
-
-Fresh install, from a git checkout (run from the repository root):
+In order to use the APIs this chart leverages, we need to have the NFD and NVIDIA GPU Operators pre-installed. You can
+use another chart to do that with this command:
 
 ```
-helm upgrade --install install-operators \
-    oci://ghcr.io/jharmison-redhat/helm-charts/install-operators \
-    --values charts/nvidia-gpu-enablement/install-operators-values.yaml \
-    -n install-operators --create-namespace
-```
-
-Or, to install without needing any files present:
-
-```
-helm upgrade --install install-operators \
+helm upgrade --install install-gpu-enablement-operators \
     oci://ghcr.io/jharmison-redhat/helm-charts/install-operators \
     --set-json operators='{
         "nfd": {
@@ -47,19 +33,6 @@ helm upgrade --install install-operators \
             "operatorGroup":{"enabled":true,"targetNamespaces":["nvidia-gpu-operator"]}
         }
     }' -n install-operators --create-namespace
-
-```
-
-Existing release (for example from the maas-umbrella flow): upgrade that SAME release with the staged values merged in.
-`--reuse-values` carries the release's other operator entries forward — resetting values instead would drop their
-OperatorGroups on upgrade:
-
-```
-helm upgrade install-operators \
-    oci://ghcr.io/jharmison-redhat/helm-charts/install-operators \
-    --reuse-values \
-    --values charts/nvidia-gpu-enablement/install-operators-values.yaml \
-    -n install-operators
 ```
 
 Wait for both operators' ClusterServiceVersions to report `Succeeded` before installing this chart:
@@ -67,41 +40,6 @@ Wait for both operators' ClusterServiceVersions to report `Succeeded` before ins
 ```
 oc get csv -n openshift-nfd
 oc get csv -n nvidia-gpu-operator
-```
-
-Operator install values
------------------------
-
-For reference, the staged `install-operators-values.yaml` contains exactly these entries under the `operators` key. The
-`namespaceLabels` carry the privileged pod-security labels (the GPU operator's privileged workloads require them) and
-enable cluster monitoring in the operator namespaces:
-
-```yaml
-operators:
-  nfd:
-    channel: stable
-    namespace: openshift-nfd
-    namespaceLabels:
-      openshift.io/cluster-monitoring: "true"
-      pod-security.kubernetes.io/audit: privileged
-      pod-security.kubernetes.io/warn: privileged
-    operatorGroup:
-      enabled: true
-      targetNamespaces:
-        - openshift-nfd
-
-  gpu-operator-certified:
-    channel: v26.3
-    namespace: nvidia-gpu-operator
-    catalog: certified-operators
-    namespaceLabels:
-      openshift.io/cluster-monitoring: "true"
-      pod-security.kubernetes.io/audit: privileged
-      pod-security.kubernetes.io/warn: privileged
-    operatorGroup:
-      enabled: true
-      targetNamespaces:
-        - nvidia-gpu-operator
 ```
 
 Values
