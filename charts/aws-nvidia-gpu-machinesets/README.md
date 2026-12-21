@@ -139,9 +139,9 @@ Relationship to other charts
 
 - `nvidia-gpu-enablement` renders the software stack: the `NodeFeatureDiscovery` and GPU Operator `ClusterPolicy` custom
   resources. Its operators are NOT installed by that chart — use the `install-operators` chart (the `nfd` and
-  `gpu-operator-certified` entries; see the `examples/maas-umbrella` README for the two-install flow).
-- This chart provides the GPU capacity itself. Deploy it first; the GPU Operator's workloads tolerate the
-  `nvidia.com/gpu` taint by default, and user workloads need matching tolerations to schedule onto these nodes.
+  `gpu-operator-certified` entries; see the `charts/nvidia-gpu-enablement/README.md` file for the two-install flow).
+- This chart provides the GPU capacity itself. The GPU enablement chart tolerates the `nvidia.com/gpu` taint by default,
+  and user workloads need matching tolerations to schedule onto these nodes.
 
 Values
 ------

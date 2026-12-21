@@ -10,3 +10,5 @@ __pycache__/
 # Useful temporary directory
 tmp/*
 !tmp/.gitkeep
+
+.env

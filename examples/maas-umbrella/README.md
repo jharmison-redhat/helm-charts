@@ -10,19 +10,11 @@ release with its own values, not a dependency of this umbrella.
 Prerequisites
 ---
 
-The flow requires the following before the platform install:
-
-- The RHBK, CloudNativePG, cert-manager, LeaderWorkerSet, RHOAI (rhods-operator), and Red Hat Connectivity Link (RHC-L)
-  operators are subscribed and their custom resource definitions are established. The operator install does this:
-  `operator-values.yaml` in this example carries `rhbk-operator` and `cloudnative-pg` entries alongside
-  `openshift-cert-manager-operator`, `rhods-operator` (channel `stable-3.5`) for the `charts/openshift-ai` chart, and
-  `rhcl-operator` (the `stable-1.5` channel pinned to `rhcl-operator.v1.5.1` with `AUTH_SERVICE_TIMEOUT: 10s`, namespace
-  `kuadrant-system`) for the `charts/kuadrant` chart. Upgrading a 1.4.3-era install to 1.5.1 walks through the
-  intermediate CSVs `v1.4.4` and `v1.5.0`, and each hop's InstallPlan needs approval before the next resolves — widen
-  `approveCSVs` in `operator-values.yaml` per hop or approve manually
-  (`oc patch installplan <name> --type merge --patch '{"spec":{"approved":true}}'`); fresh installs start at the pinned
-  `rhcl-operator.v1.5.1` and skip the walk.
-- Namespace `keycloak` is ensured by the operator install: the `install-operators` chart creates it by hook when absent.
+GPU nodes available in the cluster to run the models. This includes configuration with the NVIDIA GPU Operator, with
+`nvidia.com/gpu` resources available for scheduling on the nodes. If you're on Amazon, then
+`charts/aws-nvidia-gpu-machinesets` can provision these for you. No matter what platform you're on, if you have GPU
+nodes in your cluster and need to configure the drivers, you can use `charts/nvidia-gpu-enablement` which has some
+prerequisites documented in its `README.md`.
 
 Four-install flow
 ---
@@ -36,8 +28,7 @@ uses four installs:
 1. **Operator install** — the `install-operators` chart, one release covering all OLM operators via its `operators` map.
    `operator-values.yaml` in this example pairs with it for the operators required by the charts of this repository
    (RHBK, CloudNativePG, cert-manager, Red Hat Connectivity Link, and LeaderWorkerSet); `rhods-operator` (channel
-   `stable-3.5`) is included for the `charts/openshift-ai` chart — the GPU addon's operator prerequisites are not
-   covered here, the `nvidia-gpu-enablement` chart stages them (see Adding GPU nodes below):
+   `stable-3.5`) is included for the `charts/openshift-ai` chart:
 
    ```
    helm upgrade --install install-operators oci://ghcr.io/jharmison-redhat/helm-charts/install-operators \
@@ -75,7 +66,7 @@ uses four installs:
    `Authorino` instance with listener TLS):
 
    ```
-   helm dependency build examples/maas-umbrella
+   helm dependency update examples/maas-umbrella
    helm upgrade --install maas-umbrella examples/maas-umbrella -n platform --create-namespace
    ```
 
@@ -134,101 +125,6 @@ uses four installs:
    `maasTenantConfig.enabled: true` with a `spec` patches the product-created `MaasTenantConfig/default-tenant`
    singleton, and `llmisvc.routerRoute.create: true` renders the `maas-models-router-route` LLMInferenceServiceConfig
    preset.
-
-Adding GPU nodes (AWS clusters)
----
-
-Optional add-on for AWS clusters: dedicated NVIDIA GPU worker nodes for model serving, provisioned by the standalone
-`aws-nvidia-gpu-machinesets` chart (real, billable GPU instances — nothing is billable until a machine actually
-launches) and configured by the standalone `nvidia-gpu-enablement` chart (the NodeFeatureDiscovery and GPU Operator
-custom resources). Neither chart is a subchart dependency of this umbrella: both are standalone releases installed after
-the platform install, in the order below. Their operator prerequisites are NOT shipped by install 1 — the
-`nvidia-gpu-enablement` chart stages the exact `install-operators` values for them as
-`charts/nvidia-gpu-enablement/install-operators-values.yaml` (helmignored, not packaged). Install the operators with
-that values file from a checkout, or with the equivalent inline `--set-json` form from the enablement README's "Operator
-prerequisites" section; for an umbrella install that already created the `install-operators` release, `helm upgrade`
-that same release merging the staged file in (`--reuse-values`), and wait for both operators' CSVs to report `Succeeded`
-before the enablement install.
-
-The values the machinesets chart requires are discovered from the cluster, not guessed:
-
-```
-# infraID — from the worker MachineSet names. `oc get infrastructure cluster -o jsonpath='{.status.infraID}'`
-# may be EMPTY on some clusters — the MachineSet-name route is the reliable one.
-oc get machinesets -n openshift-machine-api -o name
-# region
-oc get infrastructure cluster -o jsonpath='{.status.platformStatus.aws.region}'
-# availability zones — the worker MachineSets prove which zones the cluster already uses
-oc get machinesets -n openshift-machine-api \
-    -o custom-columns=NAME:.metadata.name,ZONE:.spec.template.spec.providerSpec.value.availabilityZone
-# AMI — the cluster's RHCOS image, copied from a worker MachineSet's providerSpec
-oc get machineset <worker-machineset> -n openshift-machine-api \
-    -o jsonpath='{.spec.template.spec.providerSpec.value.ami.id}'
-```
-
-Assemble them into a values file, each value annotated with the command that produces it:
-
-```
-cluster:
-  infraID: cluster-xxxxx       # worker MachineSet names
-aws:
-  region: us-west-2            # infrastructure platformStatus
-  ami: ami-xxxxxxxxxxxxxxxxx   # worker MachineSet providerSpec
-  azs: [us-west-2a, us-west-2b, us-west-2c, us-west-2d]  # worker MachineSet AZs
-instanceType: g6.xlarge        # NVIDIA L4 24GB — ample for small models; g6e.2xlarge (L40S) for headroom
-desiredReplicas: 1             # per the pinned zone (see capacity probing below)
-# autoscaling stays disabled unless wanted
-```
-
-`g6.xlarge` (NVIDIA L4, 24 GB) suffices for small-model serving — the charts' validation used Qwen2.5-0.5B with one GPU
-per model — while larger models need the VRAM and GPU count to match.
-
-Install the pair in order — machinesets first, then enablement, which requires the NFD and NVIDIA GPU operators
-installed per the prerequisite flow above:
-
-```
-helm upgrade --install aws-nvidia-gpu-machinesets \
-    oci://ghcr.io/jharmison-redhat/helm-charts/aws-nvidia-gpu-machinesets -n openshift-machine-api --values gpu-values.yaml
-helm upgrade --install nvidia-gpu-enablement \
-    oci://ghcr.io/jharmison-redhat/helm-charts/nvidia-gpu-enablement -n openshift-nfd
-```
-
-Both release namespaces are free. The machinesets chart pins every namespaced object to `openshift-machine-api` outright
-— the MachineSets consume the installer-created `aws-cloud-credentials` and `worker-user-data` secrets there and the
-hook Jobs run there — so `openshift-machine-api` itself is the natural release namespace. The enablement chart's objects
-pin their own namespaces: the `NodeFeatureDiscovery` custom resource goes to `nfd.namespace`, which must match the NFD
-operator Subscription's namespace (default `openshift-nfd`); the DCGM dashboard ConfigMap pins
-`openshift-config-managed`; the ClusterPolicy is cluster-scoped.
-
-**Capacity probing.** GPU instance availability varies hour to hour, and the per-zone hints inside AWS's
-`InsufficientInstanceCapacity` errors are mutually contradictory and stale — all four us-west-2 zones once failed for
-the same instance type while each error named the others as available — so never trust the hints; probe empirically.
-With autoscaling disabled the chart pins `desiredReplicas` on one zone (`aws.az`, default the last `aws.azs` entry); to
-probe every candidate zone at once, list all of them in `aws.azs` — every MachineSet renders, the non-pinned ones at 0
-replicas — and scale each non-pinned MachineSet by hand:
-
-```
-oc scale machineset <infraID>-gpu-worker-<az> -n openshift-machine-api --replicas=1
-```
-
-Soak for ~10 minutes, checking every ~2 minutes; scale failures back to 0, keep whatever provisions, then pin the final
-shape through values (`helm upgrade ... --set aws.az=<winning-zone> --set desiredReplicas=N`) so the manual scales do
-not drift back on the next upgrade. Capacity errors are visible only in Machine object events — the MachineSet
-`.status.conditions` stays empty during a persistent provision failure:
-
-```
-oc get events -n openshift-machine-api --field-selector type=Warning
-```
-
-**The wait that matters: nodes Ready ≠ GPUs allocatable.** After nodes register, the GPU operator's driver → toolkit →
-device-plugin chain takes a few more minutes:
-
-```
-oc get nodes -l node-role.kubernetes.io/gpu -o json | jq '[.items[] | {name: .metadata.name, gpu: .status.allocatable["nvidia.com/gpu"], ready: (.status.conditions[] | select(.type=="Ready") | .status)}]'
-```
-
-`nvidia.com/gpu: "1"` in allocatable is the gate for GPU workloads. NFD labels the nodes automatically (the nfd-worker
-tolerates the GPU taint by default), so no manual node labeling is needed.
 
 MaaS database wiring modes
 ---
