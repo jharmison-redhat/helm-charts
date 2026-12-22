@@ -47,9 +47,9 @@ function reconcile_machinesets {
     machinesets="$(oc get machinesets -n openshift-machine-api -ojson | jq -r '[.items[] | select(.spec.template.spec.providerSpec.value.instanceType == "'"$instance_type"'")]')"
     local -a machineset_names
     mapfile -t machineset_names < <(echo "$machinesets" | jq -r '.[] | .metadata.name')
-    # every machine of that type
+    # every machine of that type that belongs to any machineset
     local machines
-    machines="$(oc get machines -n openshift-machine-api -ojson | jq '[.items[] | select(.spec.providerSpec.value.instanceType == "'"$instance_type"'")]')"
+    machines="$(oc get machines -n openshift-machine-api -ojson | jq '[.items[] | select(.spec.providerSpec.value.instanceType == "'"$instance_type"'" and .metadata.labels["machine.openshift.io/cluster-api-machineset"]?)]')"
     # the total count of machines that are definitely provisioned, even if not phoned home yet
     local machines_provisioned_count
     machines_provisioned_count="$(echo "$machines" | jq -r '[.[] | select(.status.providerStatus.instanceState == "running") | select(.status.phase != "Deleting")] | length')"
@@ -164,6 +164,7 @@ else
     echo "NVIDIA GPU Enablement already installed" >&2
 fi
 
+
 gpu_timeout=$(( 30 * 60 ))
 gpu_elapsed=0
 while ! reconcile_machinesets "$GPU_WORKER_DESIRED_INSTANCE_COUNT" "$GPU_WORKER_INSTANCE_TYPE" false; do
@@ -206,7 +207,7 @@ if ! chart_installed platform maas-umbrella; then
     KEYCLOAK_USER_COUNT="${KEYCLOAK_USER_COUNT:-5}"
     REMOVE_KUBEADMIN="${REMOVE_KUBEADMIN:-false}"
 
-    noisy helm upgrade --install maas-umbrella examples/maas-umbrella --set-json '{
+    noisy helm upgrade --install maas-umbrella examples/maas-umbrella --timeout 10m --set-json '{
         "global": {
             "wildcardDomain": "'"$wildcard_domain"'",
             "cluster": {
