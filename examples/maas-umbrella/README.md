@@ -112,19 +112,52 @@ uses four installs:
    (`kubectl label ns <ns> maas-gateway-access=true openshift-ai-inference-access=true`) — the Gateway selectors
    authorize routing to labeled namespaces only.
 
-4. **Models install** — the `charts/maas-models` chart, its own release with its own values. Prerequisite: the platform
-   release's DataScienceCluster is Ready (`oc get dsc`) — the post-convergence placement is what keeps the models
-   chart's RBAC ordinary and namespace-local. It releases into the product's operand namespace, which the platform
-   install already proved exists:
+3. **Models install** — the serving stack, a follow-on to the platform deployment: install it after the platform
+   deployment completes and every install above is healthy — the platform install blocks until its DataScienceCluster
+   reports Ready (the `openshift-ai` chart's DSC-readiness hook), which is the post-convergence placement that keeps the
+   models chart's RBAC ordinary and namespace-local. Two releases, each with values staged in this example — `models`
+   (the `llmisvc` chart, released into the `models` namespace) and `maas-models` (the `maas-models` chart, released into
+   the product's operand namespace `redhat-ods-applications`, which the platform install already proved exists).
+
+   **Prerequisites** — the `models` namespace and its labels. The chart creates no namespaces, and the OpenShift AI
+   console lists models from namespaces carrying the dashboard label; the platform's Gateways authorize attachment by
+   namespace label, so the release namespace needs both gateway labels (see the `llmisvc` chart README):
 
    ```
-   helm upgrade --install maas-models oci://ghcr.io/jharmison-redhat/helm-charts/maas-models -n redhat-ods-applications
+   oc new-project models
+   oc label namespace models opendatahub.io/dashboard=true
+   oc label namespace models openshift-ai-inference-access=true maas-gateway-access=true
    ```
 
-   Configure it through its own values (the repository's `charts/maas-models/values.yaml` is the shape reference):
-   `maasTenantConfig.enabled: true` with a `spec` patches the product-created `MaasTenantConfig/default-tenant`
-   singleton, and `llmisvc.routerRoute.create: true` renders the `maas-models-router-route` LLMInferenceServiceConfig
-   preset.
+   The serving image is the product's preferred digest-pinned one from `registry.redhat.io`, supplied by the preset
+   chain — the release namespace still needs pull credentials for that registry, for example by copying the cluster pull
+   secret from `openshift-config` into `models`. The chart renders no pull-secret plumbing of its own.
+
+   **The installs, in order** — `llmisvc` first, then `maas-models`:
+
+   ```
+   helm upgrade --install models oci://ghcr.io/jharmison-redhat/helm-charts/llmisvc \
+       --values examples/maas-umbrella/llmisvc-values.yaml -n models --timeout 10m
+   helm upgrade --install maas-models oci://ghcr.io/jharmison-redhat/helm-charts/maas-models \
+       --values examples/maas-umbrella/maas-models-values.yaml -n redhat-ods-applications --timeout 10m
+   ```
+
+   The explicit `--timeout 10m` matches the platform install's budget: the same explicit headroom applies flow-wide.
+
+   The order is a convenience, not a dependency: the two charts reference each other's rendered objects — the llmisvc
+   CRs resolve the router-route preset the maas-models release renders, and the subscription targets the `MaaSModelRef`
+   the llmisvc release renders — so either chart may install first, with both controllers retrying until the referenced
+   objects exist. Pending conditions for a few minutes after each install are expected, not broken.
+
+   **Validation** — both `LLMInferenceService` CRs in `models` Ready: a False `MainWorkloadReady` means the workload
+   does not fit memory or no GPU is allocatable — check `nvidia.com/gpu` in the nodes' allocatable. Governance converges
+   with `MaaSModelRef/qwen-maas` marked `GovernanceAttached`, `MaaSSubscription/qwen-gov` Active, the paired
+   `MaaSAuthPolicy/qwen-gov-policy` Ready, and the subscription's TokenRateLimitPolicy (`models/maas-trlp-qwen-maas`)
+   Enforced. The serving path answers 200 pod-direct on `<name>-kserve-workload-svc:8000`; through the gateways,
+   authorized callers get 200s and other callers 401/403.
+
+   **Patience** — the first vLLM image pull on fresh nodes takes ~9-10 minutes, and loading the model through the
+   `hf://` URI takes a few more minutes after the pod is up.
 
 MaaS database wiring modes
 ---

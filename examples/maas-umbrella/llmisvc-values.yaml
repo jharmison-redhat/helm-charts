@@ -1,0 +1,17 @@
+# Serving-stack values for the llmisvc chart (release: models, namespace: models).
+# Install AFTER the platform deployment — see the Models install section in this README.
+# Everything not listed here uses chart defaults: GPU request+limit pair, the GPU
+# placement pair (nodeSelector + NVIDIA tolerations), and the preset-supplied
+# digest-pinned image — do NOT set servingDefaults.image (an empty string wins as a
+# user value; see the llmisvc chart README).
+models:
+  - name: qwen-eval                      # inference-gateway-routed (routing default: inference)
+    model:
+      uri: hf://Qwen/Qwen2.5-0.5B-Instruct
+      name: qwen2-5-0-5b-instruct
+  - name: qwen-maas                      # MaaS-gateway-routed + governance registration
+    model:
+      uri: hf://Qwen/Qwen2.5-0.5B-Instruct
+      name: qwen2-5-0-5b-instruct-maas   # the SERVED ID — completions must use it verbatim
+    routing: maas
+    maasModelRef: true

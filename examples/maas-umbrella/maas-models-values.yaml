@@ -1,0 +1,18 @@
+# Governance values for the maas-models chart (release: maas-models, namespace:
+# redhat-ods-applications). Install AFTER the llmisvc release — either chart may
+# install first; controllers retry until the referenced objects exist (llmisvc CRs
+# resolve the router-route preset this chart renders; the subscription pairs to the
+# MaaSModelRef llmisvc renders) — workflow behavior, not coupling.
+llmisvc:
+  routerRoute:
+    create: true        # REQUIRED — renders the router-route preset every llmisvc CR's baseRefs resolves
+subscriptions:
+  - name: qwen-gov
+    modelRefs:
+      - name: qwen-maas          # = the llmisvc model entry name (the MaaSModelRef it pairs to)
+        namespace: models
+        tokenRateLimits:
+          - limit: 50000         # TokenRateLimitPolicy actuated as models/maas-trlp-qwen-maas
+            window: 1m
+    groups:
+      - name: system:authenticated:oauth   # user tokens carry this; ServiceAccounts do not (SA tokens get 401)
