@@ -9,7 +9,8 @@ MaaS governance policy objects require.
 
 Render tests copy the umbrella and the real keycloak and kuadrant charts
 into a temp dir, stub the remaining subchart dependencies locally
-(postgres-cluster nested inside keycloak is a bare stub; the common library
+(postgres-cluster nested inside keycloak is a bare stub, as is the umbrella's
+top-level postgres-cluster; the common library
 nested inside keycloak and kuadrant is the real chart, which supplies its
 hook-payload named templates), and run ``helm template``. No real API or
 network is contacted.
@@ -76,7 +77,8 @@ class UmbrellaFixture(unittest.TestCase):
             os.path.join(kuadrant, "charts", "common"),
             dirs_exist_ok=True)
 
-        for name in ("cert-manager", "keycloak-auth", "openshift-ai"):
+        for name in ("cert-manager", "keycloak-auth", "openshift-ai",
+                     "postgres-cluster"):
             self.stub_chart(os.path.join(subcharts, name))
 
         self.rewrite_dependencies(umbrella, subcharts)

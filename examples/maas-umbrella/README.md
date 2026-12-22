@@ -3,9 +3,9 @@ maas-umbrella
 
 This is an example operand umbrella chart (not published) that composes the published charts of this repository as
 subchart dependencies with values overlays. It is deliberately placed outside `charts/` so the version-gated publishing
-script never discovers it. It is the platform release of the four-install flow documented below: it consumes the
-standalone MaaS database release and carries no models payload — the models chart (`charts/maas-models`) is its own
-release with its own values, not a dependency of this umbrella.
+script never discovers it. It is the platform release of the three-install flow documented below: it provisions the MaaS
+database itself through its `postgres-cluster` subchart and carries no models payload — the models chart
+(`charts/maas-models`) is its own release with its own values, not a dependency of this umbrella.
 
 Prerequisites
 ---
@@ -16,14 +16,12 @@ GPU nodes available in the cluster to run the models. This includes configuratio
 nodes in your cluster and need to configure the drivers, you can use `charts/nvidia-gpu-enablement` which has some
 prerequisites documented in its `README.md`.
 
-Four-install flow
+Three-install flow
 ---
 
 OLM makes the custom resources required by the operand charts (`Keycloak`, `KeycloakRealmImport`, CloudNativePG
 `Cluster`, and Kuadrant's `Kuadrant`/`Authorino`) available only after the operators are installed, and a helm-native
-install cannot order a Subscription and its operand CR in one release; the platform release's MaaS wiring likewise
-renders RBAC and a hook Job against the database release's namespace, which must exist at apply. Deployment therefore
-uses four installs:
+install cannot order a Subscription and its operand CR in one release. Deployment therefore uses three installs:
 
 1. **Operator install** — the `install-operators` chart, one release covering all OLM operators via its `operators` map.
    `operator-values.yaml` in this example pairs with it for the operators required by the charts of this repository
@@ -42,36 +40,30 @@ uses four installs:
 
    Wait for the operator deployments to be ready before continuing.
 
-2. **Database install** — the `postgres-cluster` chart as a standalone release in its own helm-created namespace. The
-   release name and `fullnameOverride` pin the CNPG Cluster name to `maas-postgres`, matching the umbrella's
-   `openshift-ai.maasDb.externalCluster` values (the platform's mirror Job reads the Cluster's `<name>-app` bootstrap
-   secret):
-
-   ```
-   helm upgrade --install maas-postgres oci://ghcr.io/jharmison-redhat/helm-charts/postgres-cluster \
-       --set fullnameOverride=maas-postgres \
-       --set certificate.enabled=false \
-       -n redhat-ai-gateway-database --create-namespace
-   ```
-
-   `certificate.enabled=false` keeps the database release independent of cert-manager: the chart's `Certificate`
-   issuerRef defaults to the `ca-issuer` ClusterIssuer, which the platform release renders in install 3 — a database
-   installed before it would hold un-Ready on the missing issuer. With the chart Certificate disabled, the CloudNativePG
-   operator provisions its own default server TLS, which is what the consumed connection URI rides on. The release
-   namespace is helm-created, ownership-free, and survives uninstall (helm never deletes namespaces).
-
-3. **Platform install** — this umbrella chart, which deploys `keycloak` (with its `postgres-cluster` dependency),
+2. **Platform install** — this umbrella chart, which deploys `keycloak` (with its `postgres-cluster` dependency),
    `keycloak-auth`, `openshift-ai` (the DataScienceCluster with MaaS enabled), `cert-manager` (the `ca-issuer`
-   ClusterIssuer, the Let's Encrypt wildcard, and cluster trust), and `kuadrant` (the `Kuadrant` singleton and the
-   `Authorino` instance with listener TLS):
+   ClusterIssuer, the Let's Encrypt wildcard, and cluster trust), `kuadrant` (the `Kuadrant` singleton and the
+   `Authorino` instance with listener TLS), and the MaaS database itself — the umbrella's own `postgres-cluster`
+   subchart provisions the CNPG Cluster (`maas-postgres` in `redhat-ai-gateway-database`) that
+   `openshift-ai.maasDb.wiring: externalCluster` points at. The database namespace needs no prerequisite step: the
+   subchart's `createNamespace: true` renders `redhat-ai-gateway-database` as a release-managed Namespace, created by
+   the install and removed with it:
 
    ```
    helm dependency update examples/maas-umbrella
-   helm upgrade --install maas-umbrella examples/maas-umbrella -n platform --create-namespace
+   helm upgrade --install maas-umbrella examples/maas-umbrella -n platform --create-namespace --timeout 10m
    ```
 
    The umbrella installs from its local path: it is an example that composes the published subcharts, not a published
    artifact itself.
+
+   The platform install blocks until the DataScienceCluster reports Ready: the `openshift-ai` chart's DSC-readiness hook
+   polls `default-dsc` (bounded by `openshift-ai.dscWaitTimeoutSeconds`, default 300s — the wait window starts at the
+   DSC's creation, since the release applies it before hooks run) before the chart's other post-install hooks run, and
+   on timeout dumps the last-observed DSC snapshot to the failed Job's log
+   (`oc logs job/<release>-dsc-wait-<hash> -n redhat-ods-applications`) and fails the release — re-running the install
+   recreates the hook and waits again. The explicit `--timeout 10m` keeps the helm budget above the hook deadline (the
+   hook's own timeout diagnostic never surfaces under a shorter helm timeout).
 
    The RHBK OperatorGroup created by the operator install watches the `keycloak` namespace only, and the operator
    install ensures the namespace. The keycloak chart pins `namespace: keycloak` on every resource it renders, so the
@@ -94,19 +86,19 @@ uses four installs:
    chart's conservative defaults to the gitops-reference sizing (limits 24Gi / requests 8Gi, `GOMEMLIMIT=21GiB`) — the
    beefy-cluster posture live-proven on this platform, carried as this example's `kuadrant.authorinoPatch` values.
 
-   The MaaS wiring completes through the product's own migration: `values.yaml` sets
-   `openshift-ai.maasDb.wiring: externalCluster` pointing at install 2's Cluster, and the `create-maas-db-config` mirror
-   Job runs in `redhat-ods-applications` — the product's operand namespace, created by the rhods-operator at CSV
-   install, so it exists at apply. The Job reads the database's `maas-postgres-app` secret, writes
-   `maas-db-config`/`DB_CONNECTION_URL` there, and polls bounded for the product's startup migration
-   (`migrateMaaSDBSecretToInfraNamespace`, run by the maas-controller on every startup in separated MaaS mode) to copy
-   it into the product-created infrastructure namespace (`MaasTenantConfig.status.infraNamespace`, default
-   `redhat-ai-gateway-infra`) with FQDN conversion. No manual namespace pre-create step exists in this flow: the chart
-   never touches the product-created namespace, and the wiring delivers through the product's migration. Credential
-   rotation afterwards follows the product-documented manual procedure (update the infrastructure-namespace Secret,
-   restart maas-api). A fresh install reconciles the DSC for several minutes — the mirror Job's bounded poll
-   (`openshift-ai.maasDb.waitTimeoutSeconds`, default 600) covers the maas-controller's first startup and migration;
-   longer configured waits need a matching helm `--timeout`.
+   The MaaS wiring is chart-owned end to end: `values.yaml` sets `openshift-ai.maasDb.wiring: externalCluster` pointing
+   at the `postgres-cluster` subchart's Cluster (provisioned by this same release), and the `create-maas-db-config`
+   wiring Job runs in `redhat-ods-applications` — the product's operand namespace, created by the rhods-operator at CSV
+   install, so it exists at apply. The Job reads the database's `maas-postgres-app` secret, waits bounded for the
+   product-created infrastructure namespace (`MaasTenantConfig.status.infraNamespace`, default
+   `redhat-ai-gateway-infra`), and writes `maas-db-config`/`DB_CONNECTION_URL` directly into it (proof-annotated,
+   converging by value). The wiring hook is weighted after every other post-install hook (after the DSC-readiness wait).
+   Credential rotation afterwards follows the product-documented manual procedure (update the infrastructure-namespace
+   Secret, restart maas-api); re-running the platform install/upgrade re-runs the hook and re-converges the target,
+   which is the recovery path for a lost or stale Secret. A fresh install reconciles the DSC for several minutes — the
+   wiring hook's bounded budget (`openshift-ai.maasDb.waitTimeoutSeconds`, default 300) starts only after the DSC
+   reports Ready (the positive hook weight places it after the readiness wait); longer configured waits need a matching
+   helm `--timeout`.
 
    Label the routing namespaces explicitly for gateway access
    (`kubectl label ns <ns> maas-gateway-access=true openshift-ai-inference-access=true`) — the Gateway selectors
@@ -166,19 +158,21 @@ The `openshift-ai` chart never provisions a database — it only wires one into 
 selected by `openshift-ai.maasDb.wiring`; both gate on the DSC's `aigateway.modelsAsAService` being `Managed` (the
 umbrella's DSC values leave the chart default `Managed` in place):
 
-- **`externalCluster` (this example's default)** — reference to a CNPG Cluster deployed by the standalone
-  postgres-cluster release (`namespace` + `name`, step 2 above). The mirror Job reads the Cluster's `<name>-app`
-  bootstrap secret (`fqdn-uri` preferred, `uri` as fallback), writes `maas-db-config` into `redhat-ods-applications`,
-  and polls for the product's migration to publish the infrastructure-namespace copy.
+- **`externalCluster` (this example's default)** — reference to a CNPG Cluster (`namespace` + `name`): in this example
+  the one the umbrella's `postgres-cluster` subchart provisions; deployments bringing their own database disable that
+  subchart (`postgres-cluster.enabled: false`) and point the values at their Cluster. The wiring hook reads the
+  Cluster's `<name>-app` bootstrap secret (`fqdn-uri` preferred, `uri` as fallback), waits for the product-created
+  infrastructure namespace, and writes `maas-db-config` directly into it — the chart owns the target.
 - **`connection`** — the alternative for a non-CNPG PostgreSQL 14+ endpoint: the chart renders the `maas-db-config`
   Secret directly as a release manifest in `redhat-ods-applications`, composing
   `postgresql://<user>:<password>@<host>:<port>/<database>?sslmode=<sslmode>` from the `maasDb.connection` values
-  (percent-encode special characters in the password). Mode `connection` wires only at install/upgrade time: if MaaS was
-  enabled earlier and the maas-controller is already running, the startup migration does not re-fire — use the RHOAI
-  documentation §1.5 manual procedure instead.
+  (percent-encode special characters in the password). Mode `connection` delivers through the product's startup
+  migration, which fires only at maas-controller startup: if MaaS was enabled earlier and the controller is already
+  running, use the RHOAI documentation §1.5 manual procedure instead (or switch to `externalCluster`, which wires
+  regardless of the controller's state).
 
-See the `openshift-ai` chart README's "MaaS database wiring" section for the full contract (RBAC shape, the migration
-mechanism, poll-timeout recovery, and uninstall behavior).
+See the `openshift-ai` chart README's "MaaS database wiring" section for the full contract (RBAC shape, the wiring
+ownership model, recovery via `helm upgrade`, and uninstall behavior).
 
 cert-manager values
 ---
@@ -198,10 +192,12 @@ Composing charts from this repository
 ---
 
 Each chart in this repository is subchart-friendly: values are namespaced under the chart's own key, each chart gates
-its surfaces through its own values flags (the umbrella's `Chart.yaml` dependencies define no `condition:` fields), and
-`global.*` passthrough compatibility is preserved. An umbrella chart declares the published OCI charts as dependencies
-in its `Chart.yaml` and configures them entirely through values, as `values.yaml` in this example demonstrates.
-Additional charts published from this repository can be composed as dependencies the same way.
+its surfaces through its own values flags, and `global.*` passthrough compatibility is preserved. An umbrella chart
+declares the published OCI charts as dependencies in its `Chart.yaml` and configures them entirely through values, as
+`values.yaml` in this example demonstrates. The umbrella's dependencies carry a single `condition:` — the
+`postgres-cluster` subchart ships enabled (`postgres-cluster.enabled: true`, the proven workflow includes the database),
+and deployments bringing their own database set it to `false`. Additional charts published from this repository can be
+composed as dependencies the same way.
 
 Shared OIDC values are set once in this chart under `global.oidc`: `keycloak-auth` reads
 `global.oidc.{realm,clientId,secret}` directly, and the keycloak chart's realm client entry references

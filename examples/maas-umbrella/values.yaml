@@ -1,7 +1,7 @@
-# Values for the operand umbrella (install 3 of the four-install flow). The
+# Values for the operand umbrella (install 2 of the three-install flow). The
 # operator install (install 1) pairs with the install-operators chart — see
-# operator-values.yaml; the standalone database install (install 2) and the
-# models install (install 4) are documented in the README.
+# operator-values.yaml; the models install (install 3) is documented in the
+# README.
 #
 # The OIDC values are set once here under global.oidc and propagate to both
 # subcharts: keycloak-auth reads global.oidc.{realm,clientId,secret}
@@ -75,24 +75,42 @@ keycloak:
           directAccessGrantsEnabled: false
 
 openshift-ai:
-  # MaaS database wiring — consumes the standalone postgres-cluster release
-  # (install 2 of the flow); the database itself is never provisioned here.
-  # externalCluster mode renders the create-maas-db-config mirror Job in
-  # redhat-ods-applications: it reads the referenced CNPG Cluster's
-  # <name>-app bootstrap secret (fqdn-uri preferred) from the database
-  # namespace, writes maas-db-config there, and polls bounded for the
-  # product's startup migration to copy it into the product-created
-  # infrastructure namespace — the migration IS the delivery mechanism, and
-  # the chart never touches that namespace. Rotation after delivery follows
-  # the product-documented manual procedure (update the
-  # infrastructure-namespace Secret, restart maas-api)
+  # MaaS database wiring — points at the CNPG Cluster provisioned by this
+  # release's postgres-cluster subchart (below); the openshift-ai chart itself
+  # never provisions a database. externalCluster mode renders the
+  # create-maas-db-config wiring Job in redhat-ods-applications: it waits
+  # bounded for the referenced CNPG Cluster's <name>-app bootstrap secret
+  # (fqdn-uri preferred) and for the product-created infrastructure namespace,
+  # then creates or converges maas-db-config/DB_CONNECTION_URL directly in
+  # that namespace — proof-annotated, converging by value, walked back on
+  # uninstall. Rotation follows the product-documented manual procedure
+  # (update the infrastructure-namespace Secret, restart maas-api)
   maasDb:
     wiring: externalCluster
     externalCluster:
-      # The standalone DB release's namespace and CNPG Cluster name — the
-      # mirror Job reads Secret <name>-app from this namespace
+      # The database namespace and CNPG Cluster name — must agree with the
+      # postgres-cluster subchart values below; the wiring Job reads Secret
+      # <name>-app from this namespace
       namespace: redhat-ai-gateway-database
       name: maas-postgres
+
+# The MaaS database, provisioned by this release's postgres-cluster subchart.
+# The wiring above reads the Cluster's maas-postgres-app bootstrap secret, so
+# the fullnameOverride and namespace here must agree with
+# openshift-ai.maasDb.externalCluster. TLS stays disabled (the proven shape):
+# the chart's Certificate issuerRef defaults to the ca-issuer ClusterIssuer
+# this release's cert-manager subchart renders, and enabling it is a follow-up
+# knob to exercise, not a default to assume. Deployments bringing their own
+# database set enabled: false and repoint the externalCluster values above.
+postgres-cluster:
+  enabled: true
+  fullnameOverride: maas-postgres
+  namespace: redhat-ai-gateway-database
+  # The chart renders this namespace as a release-managed Namespace (created
+  # by the install, removed with it) — no separate `oc new-project` step
+  createNamespace: true
+  certificate:
+    enabled: false
 
 keycloak-auth:
   # cluster-admin flows through the Group subject (default `cluster-admins`,

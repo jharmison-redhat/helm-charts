@@ -1,11 +1,11 @@
-# Pairs with the install-operators chart for install 1 of the four-install
+# Pairs with the install-operators chart for install 1 of the three-install
 # flow — OLM makes the custom resources required by the later installs
 # available only after the operators are installed (see the README):
 #
 #   helm upgrade --install install-operators charts/install-operators \
 #       --values examples/maas-umbrella/operator-values.yaml -n install-operators --create-namespace
-#   # wait for the operator deployments to be ready, then the database,
-#   # platform, and models installs — see the README's four-install flow
+#   # wait for the operator deployments to be ready, then the platform and
+#   # models installs — see the README's three-install flow
 operators:
   rhbk-operator:
     channel: stable-v26.2
