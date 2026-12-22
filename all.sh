@@ -59,6 +59,7 @@ function reconcile_machinesets {
 
     if (( machines_provisioned_count > desired_count )); then
         if (( ${#machineset_names_with_unprovisioned_machines[@]} > 0 )); then
+            echo "Scaling down machinesets with unprovisioned machines: ${machineset_names_with_unprovisioned_machines[*]}" >&2
             for machineset_name in "${machineset_names_with_unprovisioned_machines[@]}"; do
                 if ! scale_down_machineset "$machineset_name"; then
                     echo "Funky MachineSet state: $machineset_name has too few replicas (unexpected)" >&2
@@ -68,6 +69,7 @@ function reconcile_machinesets {
             if $more_ok; then
                 return 0
             fi
+            echo "Scaling down up to $(( machines_provisioned_count - desired_count )) instances from machinesets: ${machineset_names[*]}" >&2
             for machineset_name in "${machineset_names[@]}"; do
                 if (( machines_provisioned_count > desired_count )); then
                     if scale_down_machineset "$machineset_name"; then
@@ -86,6 +88,9 @@ function reconcile_machinesets {
         done
         return 1
     elif (( machines_provisioned_count == desired_count )); then
+        if (( ${#machineset_names_with_unprovisioned_machines[@]} != 0 )); then
+            echo "Provisioned $desired_count machines successfully, scaling down any instances that remain from machinesets: ${machineset_names_with_unprovisioned_machines[*]}" >&2
+        fi
         for machineset_name in "${machineset_names_with_unprovisioned_machines[@]}"; do
             if ! scale_down_machineset "$machineset_name"; then
                 echo "Funky MachineSet state: $machineset_name has too few replicas (unexpected)" >&2
@@ -101,6 +106,7 @@ if [ -e .env ]; then
     source .env
 fi
 
+echo "Scaling MachineSets for ${CPU_WORKER_INSTANCE_TYPE} to at least ${CPU_WORKER_DESIRED_INSTANCE_COUNT}" >&2
 cpu_timeout=600
 cpu_elapsed=0
 while ! reconcile_machinesets "$CPU_WORKER_DESIRED_INSTANCE_COUNT" "$CPU_WORKER_INSTANCE_TYPE" true; do
@@ -111,6 +117,8 @@ while ! reconcile_machinesets "$CPU_WORKER_DESIRED_INSTANCE_COUNT" "$CPU_WORKER_
     sleep 5
     (( cpu_elapsed += 5 ))
 done
+echo "Done" >&2
+echo "" >&2
 
 infrastructure="$(oc get infrastructure cluster -ojson)"
 aws_region="$(echo "$infrastructure" | jq -r .status.platformStatus.aws.region)"
@@ -165,6 +173,7 @@ else
 fi
 
 
+echo "Scaling MachineSets for ${GPU_WORKER_INSTANCE_TYPE} to exactly ${GPU_WORKER_DESIRED_INSTANCE_COUNT}" >&2
 gpu_timeout=$(( 30 * 60 ))
 gpu_elapsed=0
 while ! reconcile_machinesets "$GPU_WORKER_DESIRED_INSTANCE_COUNT" "$GPU_WORKER_INSTANCE_TYPE" false; do
@@ -175,21 +184,14 @@ while ! reconcile_machinesets "$GPU_WORKER_DESIRED_INSTANCE_COUNT" "$GPU_WORKER_
     sleep 5
     (( gpu_elapsed += 5 ))
 done
+echo "Done" >&2
+echo "" >&2
 
 if ! chart_installed install-operators install-operators; then
     noisy helm upgrade --install install-operators oci://ghcr.io/jharmison-redhat/helm-charts/install-operators \
         --values examples/maas-umbrella/operator-values.yaml -n install-operators --create-namespace
 else
     echo "MaaS Umbrella operators already installed" >&2
-fi
-
-if ! chart_installed redhat-ai-gateway-database maas-postgres; then
-    noisy helm upgrade --install maas-postgres oci://ghcr.io/jharmison-redhat/helm-charts/postgres-cluster \
-       --set fullnameOverride=maas-postgres \
-       --set certificate.enabled=false \
-       -n redhat-ai-gateway-database --create-namespace
-else
-    echo "Red Hat AI Gateway Database already installed" >&2
 fi
 
 noisy helm dependency update examples/maas-umbrella
