@@ -4,6 +4,13 @@ fullnameOverride: ""
 # Namespace for the Cluster resources; empty means the release namespace
 namespace: ""
 
+# Render the target `namespace` as a release-managed Namespace, so installs
+# need no separate `oc create namespace` step. Requires an explicit
+# `namespace` — the shared release namespace is never targeted — and
+# `helm uninstall` deletes the namespace along with the chart's other
+# resources.
+createNamespace: false
+
 labels: {}
 annotations: {}
 

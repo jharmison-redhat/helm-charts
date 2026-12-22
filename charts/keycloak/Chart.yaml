@@ -3,15 +3,15 @@ name: keycloak
 description: >
   A helm chart to deploy a Keycloak instance using the Red Hat Build of Keycloak operator
 type: application
-version: 0.7.0
-appVersion: 0.7.0
+version: 0.7.1
+appVersion: 0.7.1
 dependencies:
   - name: common
     repository: oci://ghcr.io/jharmison-redhat/helm-charts
     version: ">=0.1.0 <0.2.0"
   - name: postgres-cluster
     repository: oci://ghcr.io/jharmison-redhat/helm-charts
-    version: ">=0.1.0 <0.2.0"
+    version: ">=0.1.0 <0.3.0"
     alias: postgres
     condition: postgres.enabled
 annotations:

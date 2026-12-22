@@ -70,6 +70,10 @@ Real defaults live in `values.yaml` and are overridable by the consumer. Notable
 - `nameOverride` / `fullnameOverride` — override the rendered resource names (empty by default, deriving from the
   release name and the chart name)
 - `namespace` — namespace for the resources (empty by default, meaning the release namespace)
+- `createNamespace` — render the target `namespace` as a release-managed Namespace object, so deployment flows need no
+  separate `oc create namespace` / `oc new-project` step (default: `false`; requires an explicit `namespace` — the
+  shared release namespace is never targeted — and `helm uninstall` deletes the namespace along with the rest of the
+  release)
 - `image` — PostgreSQL server image (empty by default, using the operator default)
 - `instances` — number of PostgreSQL instances in the cluster (default: `2`)
 - `storage` / `walStorage` — storage configuration passed through to the Cluster CR (default: 10Gi; an empty
