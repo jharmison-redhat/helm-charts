@@ -187,9 +187,9 @@ Rules for keeping the suite honest:
 ## Chart dependencies — the guard that broke run 39966995703
 
 Vendored `charts/<name>/charts/*.tgz` and `Chart.lock` are **gitignored**. Any chart with a `dependencies:` block
-requires `helm dependency build` before `helm lint`, `helm template`, or `helm package`. The seven charts that consume
-`common` (all of them hook-carrying) pin it from OCI, so they all require that build before local
-`helm template`/`helm package` — registry login per the verification-commands section applies to every one of them.
+requires `helm dependency build` before `helm lint`, `helm template`, or `helm package`. The nine charts that consume
+`common` pin it from OCI, so they all require that build before local `helm template`/`helm package` — registry login
+per the verification-commands section applies to every one of them.
 
 CRITICAL: verify `helm package` from a CLEAN checkout — never just the working tree. Simulate with
 `git archive HEAD charts/<name> | tar -x` into a temp dir, then package there. Gitignored vendored deps in the working
@@ -198,14 +198,18 @@ failed `helm package` with "found in Chart.yaml, but missing in charts/ director
 
 ## Intra-repo dependency ordering
 
-A chart depending on another chart in this repo requires the dependency chart to be published first. The publish matrix
-runs jobs in parallel, so same-run publishes are a race — mitigated by `fail-fast: false`, a bounded retry on
-`helm dependency build` inside publish-chart.yml, and manual dispatch as a fallback. PR lint resolves intra-repo
-dependencies locally (`file://` rewrite of the prepared copies), so a PR that bumps a dependency chart (or its pin)
-lints without waiting for a publish and enforces the pin against the working-tree chart versions; publish resolves the
-real OCI pins from the registry, and the tag gate checks tag existence only. When adding an intra-repo OCI dependency:
-confirm the dependency chart is already published (or lands in the same push first), and bump BOTH the dependency's
-version pin and the dependent's version in the same push.
+A chart depending on another chart in this repo requires the dependency chart to be published first. The publish gate
+derives a deterministic topological order from the intra-repo `dependencies:` declared in each Chart.yaml, matching the
+declared OCI repository against this run's registry (so a same-name chart from another owner never creates an edge),
+and publish-chart.yml publishes the selected charts one at a time in that order, stopping at the first failure — a
+dependent's `helm dependency build` always runs after its dependency's push. The bounded `helm dependency build` retry
+inside publish-chart.yml and manual dispatch remain the fallbacks for registry flakiness and missing-version timing.
+PR lint resolves intra-repo dependencies locally (`file://` rewrite of the prepared copies), so a PR that bumps a
+dependency chart (or its pin) lints without waiting for a publish and enforces the pin against the working-tree chart
+versions; publish resolves the real OCI pins from the registry, and the tag gate checks tag existence only. When adding
+an intra-repo OCI dependency: confirm the dependency chart is already published (or lands in the same push first — the
+gate orders same-run publishes), and bump BOTH the dependency's version pin and the dependent's version in the same
+push.
 
 ## Versioning and push discipline
 

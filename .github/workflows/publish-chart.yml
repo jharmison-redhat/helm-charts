@@ -47,9 +47,10 @@ jobs:
     runs-on: ubuntu-latest
     needs: versions
     if: ${{ needs.versions.outputs.publish == 'true' }}
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.versions.outputs.matrix) }}
+    # One chart at a time in a single job: the gate's matrix is topologically
+    # ordered, and a dependent's helm dependency build must run after its
+    # intra-repo dependency's helm push. The first failure stops the job;
+    # a rerun reselects every still-missing tag.
     permissions:
       contents: read
       packages: write
@@ -72,16 +73,26 @@ jobs:
         run: |
           echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u ${{ github.actor }} --password-stdin
       - id: package-and-push
+        env:
+          PUBLISH_MATRIX: ${{ needs.versions.outputs.matrix }}
         run: |
           set -euo pipefail
 
-          workdir="$(mktemp -d)"
-          newpath="${workdir}/${{ matrix.name }}"
+          count="$(jq '.include | length' <<<"${PUBLISH_MATRIX}")"
+          for ((i = 0; i < count; i++)); do
+            name="$(jq -r ".include[${i}].name" <<<"${PUBLISH_MATRIX}")"
+            path="$(jq -r ".include[${i}].path" <<<"${PUBLISH_MATRIX}")"
+            version="$(jq -r ".include[${i}].version" <<<"${PUBLISH_MATRIX}")"
+            echo "publishing ${name} ${version} (${path})"
 
-          cp -a '${{ matrix.path }}' "${newpath}"
+            workdir="$(mktemp -d)"
+            newpath="${workdir}/${name}"
 
-          python .github/workflows/chart_ci.py build-registry "${newpath}"
-          python .github/workflows/chart_ci.py lint "${newpath}"
+            cp -a "${path}" "${newpath}"
 
-          helm package "${newpath}"
-          helm push "${{ matrix.name }}-${{ matrix.version }}.tgz" 'oci://ghcr.io/${{ github.repository_owner }}/helm-charts'
+            python .github/workflows/chart_ci.py build-registry "${newpath}"
+            python .github/workflows/chart_ci.py lint "${newpath}"
+
+            helm package "${newpath}"
+            helm push "${name}-${version}.tgz" 'oci://ghcr.io/${{ github.repository_owner }}/helm-charts'
+          done

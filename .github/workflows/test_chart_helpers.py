@@ -534,11 +534,15 @@ class PublishSelectionTest(unittest.TestCase):
             "GITHUB_OUTPUT": os.path.join(self.repo, "out.txt"),
         }
 
-    def add_chart(self, name, version):
+    def add_chart(self, name, version, deps=()):
         d = os.path.join(self.charts, name)
         os.makedirs(d)
         with open(os.path.join(d, chart_metadata.CHART_FILE), "w") as f:
             f.write(f"name: {name}\nversion: {version}\n")
+            if deps:
+                f.write("dependencies:\n")
+                for dep_name, repo in deps:
+                    f.write(f"  - name: {dep_name}\n    repository: {repo}\n")
 
     def run_gate(self):
         prev_cwd = os.getcwd()
@@ -616,6 +620,31 @@ class PublishSelectionTest(unittest.TestCase):
         self.assertNotIn("sekrit", err.getvalue())
         self.assertFalse(os.path.exists(self.env["GITHUB_OUTPUT"]))
 
+    def test_matrix_is_dependency_ordered(self):
+        self.add_chart("common", "1.0.0")
+        self.add_chart("zconsumer", "1.0.0",
+                       deps=[("common", "oci://ghcr.io/test-org/helm-charts")])
+        self.add_chart("aconsumer", "1.0.0",
+                       deps=[("common", "oci://ghcr.io/test-org/helm-charts")])
+        with mock.patch.object(chart_versions, "probe_manifest", return_value=False):
+            code, out = self.run_gate()
+        self.assertEqual(code, 0)
+        matrix = json.loads(out.split("matrix=", 1)[1].strip())
+        self.assertEqual([e["name"] for e in matrix["include"]],
+                         ["common", "aconsumer", "zconsumer"])
+
+    def test_dependency_cycle_fails_the_gate(self):
+        repo = "oci://ghcr.io/test-org/helm-charts"
+        self.add_chart("cyc-a", "1.0.0", deps=[("cyc-b", repo)])
+        self.add_chart("cyc-b", "1.0.0", deps=[("cyc-a", repo)])
+        with mock.patch.object(chart_versions, "probe_manifest", return_value=False):
+            with mock.patch("sys.stderr", new=io.StringIO()) as err:
+                with self.assertRaises(SystemExit):
+                    self.run_gate()
+        self.assertIn("::error::dependency cycle", err.getvalue())
+        self.assertIn("cyc-a", err.getvalue())
+        self.assertFalse(os.path.exists(self.env["GITHUB_OUTPUT"]))
+
     def test_matrix_json_escapes_special_chars(self):
         self.add_chart('q"uote', "1.0.0")
         with mock.patch.object(chart_versions, "probe_manifest", return_value=False):
@@ -623,6 +652,89 @@ class PublishSelectionTest(unittest.TestCase):
         self.assertEqual(code, 0)
         matrix = json.loads(out.split("matrix=", 1)[1].strip())
         self.assertEqual(matrix["include"][0]["name"], 'q"uote')
+
+
+class PublishOrderTest(unittest.TestCase):
+    """publish_order derives a deterministic order from Chart.yaml dependencies."""
+
+    REGISTRY = "ghcr.io/o/helm-charts"
+    REPO = f"oci://{REGISTRY}"
+
+    def setUp(self):
+        self.charts = tempfile.mkdtemp()
+
+    def add_chart(self, name, deps=()):
+        d = os.path.join(self.charts, name)
+        os.makedirs(d)
+        with open(os.path.join(d, chart_metadata.CHART_FILE), "w") as f:
+            f.write(f"name: {name}\nversion: 1.0.0\n")
+            if deps:
+                f.write("dependencies:\n")
+                for dep_name, repo in deps:
+                    f.write(f"  - name: {dep_name}\n    repository: {repo}\n")
+
+    def entry(self, name, version="1.0.0"):
+        return {"name": name, "path": os.path.join(self.charts, name),
+                "version": version}
+
+    def order(self, names):
+        selected = [self.entry(name) for name in names]
+        return [e["name"] for e in
+                chart_versions.publish_order(selected, self.REGISTRY)]
+
+    def test_orders_dependencies_before_dependents(self):
+        self.add_chart("common")
+        self.add_chart("postgres-cluster")
+        self.add_chart("keycloak", deps=[("common", self.REPO),
+                                         ("postgres-cluster", self.REPO)])
+        self.assertEqual(self.order(["keycloak", "common", "postgres-cluster"]),
+                         ["common", "postgres-cluster", "keycloak"])
+
+    def test_published_dependency_imposes_no_order(self):
+        self.add_chart("common")
+        self.add_chart("consumer", deps=[("common", self.REPO)])
+        self.assertEqual(self.order(["consumer"]), ["consumer"])
+
+    def test_foreign_repository_same_name_creates_no_edge(self):
+        self.add_chart("common")
+        self.add_chart("aaa-consumer",
+                       deps=[("common", "oci://ghcr.io/someone-else/helm-charts")])
+        # aaa-consumer sorts before common, so the expected order is the
+        # alphabetical one; a wrongly inferred edge would publish common first.
+        self.assertEqual(self.order(["aaa-consumer", "common"]),
+                         ["aaa-consumer", "common"])
+
+    def test_trailing_slash_repository_still_matches(self):
+        self.add_chart("common")
+        self.add_chart("aaa-consumer", deps=[("common", self.REPO + "/")])
+        # aaa-consumer sorts before common, so only a correctly matched edge
+        # (trailing slash normalized) yields dependency order over alphabetical.
+        self.assertEqual(self.order(["aaa-consumer", "common"]),
+                         ["common", "aaa-consumer"])
+
+    def test_alphabetical_tie_break(self):
+        self.add_chart("b-root")
+        self.add_chart("a-root")
+        self.assertEqual(self.order(["b-root", "a-root"]), ["a-root", "b-root"])
+
+    def test_diamond_shares_dependency(self):
+        self.add_chart("base")
+        self.add_chart("left", deps=[("base", self.REPO)])
+        self.add_chart("right", deps=[("base", self.REPO)])
+        self.add_chart("top", deps=[("left", self.REPO), ("right", self.REPO)])
+        self.assertEqual(self.order(["top", "left", "right", "base"]),
+                         ["base", "left", "right", "top"])
+
+    def test_cycle_fails(self):
+        self.add_chart("cyc-a", deps=[("cyc-b", self.REPO)])
+        self.add_chart("cyc-b", deps=[("cyc-a", self.REPO)])
+        err = io.StringIO()
+        with mock.patch("sys.stderr", new=err):
+            with self.assertRaises(SystemExit):
+                self.order(["cyc-a", "cyc-b"])
+        self.assertIn("::error::dependency cycle", err.getvalue())
+        self.assertIn("cyc-a", err.getvalue())
+        self.assertIn("cyc-b", err.getvalue())
 
 
 if __name__ == "__main__":

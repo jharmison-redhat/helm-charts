@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Registry-tag publish gate: select charts whose Chart.yaml version is not
-already a ghcr tag, and emit the publish flag plus matrix for Actions.
+already a ghcr tag, order them so intra-repo dependencies publish first, and
+emit the publish flag plus the ordered matrix for Actions.
 
 Fail closed: a pre-flight canary must prove an existing chart repo is readable
 before anything is selected, so a credential or registry outage cannot cause a
@@ -8,6 +9,7 @@ whole-repo republish.
 """
 
 import base64
+import bisect
 import json
 import os
 import sys
@@ -150,8 +152,9 @@ def main(argv):
         print(f"::error::{exc}", file=sys.stderr)
         return 1
 
-    publish = "true" if selected else "false"
-    matrix = json.dumps({"include": selected})
+    ordered = publish_order(selected, registry)
+    publish = "true" if ordered else "false"
+    matrix = json.dumps({"include": ordered})
     _write_output(publish, matrix)
     return 0
 
@@ -192,6 +195,49 @@ def _select_charts(registry, chart_names):
             selected.append({"name": chart, "path": chart_dir, "version": version})
 
     return selected
+
+
+def publish_order(selected, registry):
+    """Order the selected matrix entries so intra-repo dependencies come first.
+
+    An edge exists only when a selected chart declares a dependency whose
+    repository is this run's OCI repository (compared exactly, normalized only
+    for a trailing slash) and whose name is itself selected; a dependency that
+    is already published needs no ordering constraint, and a same-name chart
+    from another owner never creates an edge. Charts that become ready
+    together keep alphabetical order. A cycle among selected charts cannot
+    publish and is a hard error.
+    """
+    expected_repo = f"oci://{registry}"
+    by_name = {entry["name"]: entry for entry in selected}
+    unmet = {}
+    dependents = {name: [] for name in by_name}
+    for name, entry in by_name.items():
+        intra = sorted({dep["name"] for dep in chart_metadata.dependencies(entry["path"])
+                        if dep.get("repository", "").rstrip("/") == expected_repo
+                        and dep["name"] in by_name})
+        unmet[name] = set(intra)
+        for dep in intra:
+            dependents[dep].append(name)
+
+    ready = sorted(name for name, deps in unmet.items() if not deps)
+    ordered = []
+    while ready:
+        name = ready.pop(0)
+        ordered.append(by_name[name])
+        for dependent in dependents[name]:
+            unmet[dependent].discard(name)
+            if not unmet[dependent]:
+                bisect.insort(ready, dependent)
+
+    if len(ordered) != len(selected):
+        stuck = ", ".join(sorted(name for name, deps in unmet.items() if deps))
+        print(f"::error::dependency cycle among selected charts; these cannot "
+              f"publish: {stuck}", file=sys.stderr)
+        raise SystemExit(1)
+    if ordered:
+        print(f"publish order: {', '.join(entry['name'] for entry in ordered)}")
+    return ordered
 
 
 def _chart_metadata_for(chart_dir, chart):
