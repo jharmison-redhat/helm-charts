@@ -62,6 +62,15 @@ enableUserTelemetry: false
 # rewrite the same keys between hook runs
 wvaOverrides: {}
 
+# Bounded wall-clock wait (seconds) for the dsc-wait hook Job, which blocks
+# the release until the chart-created DataScienceCluster (default-dsc)
+# reports Ready; the Job's activeDeadlineSeconds is this + 30. Must be a
+# positive integer (validated at render time). The helm --timeout must exceed
+# this deadline (plus the other hooks' budgets) — an install whose --timeout
+# is shorter than a hook deadline fails on the helm timeout before the
+# hook's own diagnostics can surface
+dscWaitTimeoutSeconds: 300
+
 # Bounded wall-clock wait (seconds) shared by the operand configuration hook
 # Jobs (dashboard config, MLflow, operator-created configs) for custom
 # resource definition establishment and operator-created object appearance;
@@ -251,11 +260,15 @@ notebookIdleCulling:
   timeoutInMinutes: 240
 
 # MaaS database wiring. The database itself is never provisioned by this
-# chart — a standalone postgres-cluster release (peer infrastructure) or any
-# other PostgreSQL 14+ endpoint is a prerequisite. This surface only WIRES the
-# database into RHOAI MaaS: the Secret maas-db-config (key DB_CONNECTION_URL)
-# in redhat-ods-applications, from which the product's maas-controller startup
-# migration copies it into the infrastructure namespace.
+# chart — the deployer provisions it (the postgres-cluster chart, standalone
+# or as a subchart of a composing release, or any other PostgreSQL 14+
+# endpoint) and this surface only WIRES the database into RHOAI MaaS: the
+# Secret maas-db-config (key DB_CONNECTION_URL)
+# created directly IN the product-created infrastructure namespace, where
+# maas-api reads it. This is the RHOAI-documented manual recovery
+# (documentation section 1.5) automated; the product's maas-controller
+# startup migration (which copies a source secret only at its own startup and
+# never re-fires) is a documented no-op.
 #
 # With `wiring: none` (the default) nothing renders for maas-db: with the DSC
 # MaaS components Managed and no wiring, maas-api has no database connection
@@ -263,22 +276,23 @@ notebookIdleCulling:
 maasDb:
   # How the maas-db-config Secret is produced: `connection` renders it
   # directly as a release manifest from the explicit endpoint below;
-  # `externalCluster` renders the mirror Job, which reads a CNPG Cluster's
-  # `<name>-app` secret and mirrors its FQDN connection URI; `none` renders
-  # nothing. Any other value fails the render. Both mode blocks may be filled
-  # in simultaneously — `wiring` selects the one that renders, and the other
+  # `externalCluster` renders the wiring hook pair, which waits for a CNPG
+  # Cluster's `<name>-app` secret and the product-created infrastructure
+  # namespace, then creates/converges the target Secret in that namespace
+  # under the chart-created proof annotation; `none` renders nothing. Any
+  # other value fails the render. Both mode blocks may be filled in
+  # simultaneously — `wiring` selects the one that renders, and the other
   # block is inert
   wiring: none
-  # externalCluster mode only: bounded wall-clock wait (seconds) shared by the
-  # mirror Job's two waits — the source secret's appearance AND the poll for
-  # the product's startup migration producing the infrastructure-namespace
-  # copy — so their total stays within this budget; the Job's
-  # activeDeadlineSeconds is waitTimeoutSeconds + 30. Must be a positive
-  # integer (validated at render time)
-  waitTimeoutSeconds: 600
-  # externalCluster mode only: the infrastructure namespace the product's
-  # maas-api reads the migrated maas-db-config secret from — the product's
-  # derived default. Override for deployments with a custom
+  # externalCluster mode only: bounded wall-clock budget (seconds) shared by
+  # the wiring hook's two waits — the source secret's appearance AND the
+  # product-created infrastructure namespace's — so their total stays within
+  # this budget; the Job's activeDeadlineSeconds is waitTimeoutSeconds + 30.
+  # Must be a positive integer (validated at render time)
+  waitTimeoutSeconds: 300
+  # externalCluster mode only: the infrastructure namespace the wiring hook
+  # writes the maas-db-config secret into and maas-api reads it from — the
+  # product's derived default. Override for deployments with a custom
   # MaasTenantConfig.status.infraNamespace
   infraNamespace: redhat-ai-gateway-infra
   # Mode `connection`: explicit endpoint details, composed verbatim into
@@ -292,11 +306,12 @@ maasDb:
     password: ""
     database: ""
     sslmode: require
-  # Mode `externalCluster`: reference to a CNPG Cluster deployed by a
-  # standalone postgres-cluster release; the mirror Job reads the Cluster's
+  # Mode `externalCluster`: reference to a CNPG Cluster (namespace and name)
+  # — for example one the postgres-cluster chart deploys, standalone or as a
+  # subchart of a composing release; the wiring hook reads the Cluster's
   # `<name>-app` secret (key fqdn-uri, falling back to uri) from that
-  # namespace. The namespace must already exist — the standalone DB release
-  # installs before this chart
+  # namespace. The chart never creates the referenced namespace — it must
+  # exist by the time the wiring hook runs
   externalCluster:
     namespace: ""
     name: ""

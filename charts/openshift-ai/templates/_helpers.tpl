@@ -76,7 +76,7 @@ that renders and the other block is inert (README-documented precedence).
 {{- fail (printf "maasDb.infraNamespace must be a string (got %s)" (kindOf $infra)) -}}
 {{- end -}}
 {{- if eq (trim $infra) "" -}}
-{{- fail "maasDb.infraNamespace is required when maasDb.wiring is externalCluster — the mirror Job polls for the migrated secret in the infrastructure namespace" -}}
+{{- fail "maasDb.infraNamespace is required when maasDb.wiring is externalCluster — the wiring hook writes the target secret into the infrastructure namespace" -}}
 {{- end -}}
 {{- $_ := include "openshift-ai.waitSeconds.validated" (dict "field" "maasDb.waitTimeoutSeconds" "value" (dig "waitTimeoutSeconds" nil $maasDb)) -}}
 {{- end -}}
@@ -386,6 +386,18 @@ falling back.
 {{- fail (printf "enableUserTelemetry must be a boolean (got %s) — set it to true or false; an explicit null removes the default and cannot drive the segment-key telemetry toggle" (kindOf $v)) -}}
 {{- end -}}
 {{- $v -}}
+{{- end -}}
+
+{{/*
+The identity of the DataScienceCluster this chart renders, as a JSON object:
+every surface that names the object — the release manifest, the readiness
+wait hook (RBAC, Job env, and script contract), and the NOTES lookup —
+derives from this one definition.
+*/}}
+{{- define "openshift-ai.dsc.identity" -}}
+{{- dict "apiVersion" "datasciencecluster.opendatahub.io/v2" "kind" "DataScienceCluster"
+      "group" "datasciencecluster.opendatahub.io" "plural" "datascienceclusters"
+      "name" "default-dsc" | toJson -}}
 {{- end -}}
 
 {{/*

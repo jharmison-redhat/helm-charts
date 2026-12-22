@@ -5,6 +5,15 @@ kind: ConfigMap
 metadata:
   name: create-maas-db-config-script
   namespace: redhat-ods-applications
+  labels:
+    {{- include "openshift-ai.hookSurface.labels" . | nindent 4 }}
 data:
-{{ tpl ($.Files.Glob "files/*").AsConfig $ | indent 2 }}
+  hook-preamble.sh: |-
+    {{- include "common.hook-preamble" . | nindent 4 }}
+  wait-for.sh: |-
+    {{- include "common.wait-for" . | nindent 4 }}
+  create-maas-db-config.sh: |-
+    {{- .Files.Get "files/maas-db/create-maas-db-config.sh" | nindent 4 }}
+  delete-chart-created-cr.sh: |-
+    {{- .Files.Get "files/lib/delete-chart-created-cr.sh" | nindent 4 }}
 {{- end }}

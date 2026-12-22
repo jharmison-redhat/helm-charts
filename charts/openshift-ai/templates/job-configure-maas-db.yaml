@@ -1,20 +1,39 @@
 {{- if and (eq (include "openshift-ai.maasManaged" .) "true") (eq (include "openshift-ai.maasDb.wiring" .) "externalCluster") }}
 {{- include "openshift-ai.maasDb.validated" . -}}
 {{- $external := dig "externalCluster" dict .Values.maasDb }}
+{{- $infra := .Values.maasDb.infraNamespace }}
 {{- $wait := int (include "openshift-ai.waitSeconds.validated" (dict "field" "maasDb.waitTimeoutSeconds" "value" .Values.maasDb.waitTimeoutSeconds)) }}
 apiVersion: batch/v1
 kind: Job
 metadata:
   name: create-maas-db-config
   namespace: redhat-ods-applications
+  labels:
+    {{- include "openshift-ai.hookSurface.labels" . | nindent 4 }}
   annotations:
+    # The positive weight runs the wiring after every other post-install
+    # hook (dsc-wait at -5, the rest at the default 0): maximal slack for
+    # the product-created {{ $infra }} namespace to exist before the
+    # bounded namespace-wait starts — the product creates it during the
+    # DSC reconcile, which the dsc-wait hook awaits. The wiring is
+    # independent of every other hook in the chart, so last position is
+    # free. Recreated on every install/upgrade so the immutable Job spec
+    # is never rejected; the hook-succeeded policy removes the Job when
+    # the wiring succeeds while a failed Job persists for `oc logs`
+    # diagnostics. The supporting resources are ordinary release
+    # manifests.
     helm.sh/hook: post-install,post-upgrade
-    helm.sh/hook-delete-policy: before-hook-creation
+    helm.sh/hook-weight: "5"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
 spec:
-  backoffLimit: 3
-  # The deadline covers the whole bounded wait plus Pod retries
+  backoffLimit: 0
+  # The deadline covers the whole bounded budget (both waits) plus the
+  # pod run's own overhead
   activeDeadlineSeconds: {{ add $wait 30 }}
   template:
+    metadata:
+      labels:
+        {{- include "openshift-ai.hookSurface.labels" . | nindent 8 }}
     spec:
       serviceAccountName: create-maas-db-config
       restartPolicy: Never
@@ -24,25 +43,71 @@ spec:
           securityContext:
             {{- include "common.hook-security-context" . | nindent 12 }}
           imagePullPolicy: IfNotPresent
-          workingDir: /app
-          command: ["/app/create-maas-db-config.sh"]
-          args: []
+          command: ["/bin/bash", "/config/create-maas-db-config.sh"]
           env:
             - name: DB_SOURCE_SECRET
               value: {{ printf "%s-app" $external.name | quote }}
             - name: DB_NAMESPACE
               value: {{ $external.namespace | quote }}
-            - name: TARGET_NAMESPACE
-              value: redhat-ods-applications
             - name: INFRA_NAMESPACE
-              value: {{ .Values.maasDb.infraNamespace | quote }}
-            - name: DB_WAIT_TIMEOUT
+              value: {{ $infra | quote }}
+            - name: WAIT_TIMEOUT
               value: {{ $wait | quote }}
           volumeMounts:
-            - name: create-maas-db-config-script
-              mountPath: /app
+            - name: config
+              mountPath: /config
       volumes:
-        - name: create-maas-db-config-script
+        - name: config
+          configMap:
+            name: create-maas-db-config-script
+            defaultMode: 493
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: delete-maas-db-config
+  namespace: redhat-ods-applications
+  labels:
+    {{- include "openshift-ai.hookSurface.labels" . | nindent 4 }}
+  annotations:
+    # The walk-back of the wiring hook's proof-annotated target secret: the
+    # shared delete script deletes only when the chart-created proof
+    # annotation proves the chart created the object — a product-migrated
+    # or otherwise foreign copy is left in place.
+    helm.sh/hook: pre-delete
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  backoffLimit: 0
+  # The walk-back has no wait phase — one bounded get/delete round-trip —
+  # so a fixed deadline sits far above the expected few-second run while
+  # still terminating a wedged pod.
+  activeDeadlineSeconds: 300
+  template:
+    metadata:
+      labels:
+        {{- include "openshift-ai.hookSurface.labels" . | nindent 8 }}
+    spec:
+      serviceAccountName: create-maas-db-config
+      restartPolicy: Never
+      containers:
+        - name: delete-maas-db-config
+          image: {{ $.Values.global.toolsImage }}
+          securityContext:
+            {{- include "common.hook-security-context" . | nindent 12 }}
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/bash", "/config/delete-chart-created-cr.sh"]
+          env:
+            - name: RESOURCE
+              value: secret/maas-db-config
+            - name: OBJECT_NAME
+              value: maas-db-config
+            - name: OBJECT_NAMESPACE
+              value: {{ $infra | quote }}
+          volumeMounts:
+            - name: config
+              mountPath: /config
+      volumes:
+        - name: config
           configMap:
             name: create-maas-db-config-script
             defaultMode: 493

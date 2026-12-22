@@ -1,0 +1,62 @@
+{{- if .Values.dataScienceCluster.create -}}
+{{- $id := include "openshift-ai.dsc.identity" . | fromJson -}}
+{{- $dscName := $id.name -}}
+{{- $jobName := include "openshift-ai.hookSurface.fullname" (dict "root" . "family" "dsc-wait") -}}
+{{- $jobNs := "redhat-ods-applications" -}}
+{{- /* The state below is captured at render time, BEFORE the hooks run —
+   the not-Ready block is time-anchored to the start of the operation. */ -}}
+{{- $dsc := lookup $id.apiVersion $id.kind "" $dscName -}}
+{{- $ready := false -}}
+{{- $phase := "Unknown" -}}
+{{- $failing := list -}}
+{{- if kindIs "map" $dsc -}}
+{{-   $status := dig "status" dict $dsc -}}
+{{-   $phase = dig "phase" "Unknown" $status -}}
+{{-   range $cond := dig "conditions" list $status -}}
+{{-     if and (eq (dig "type" "" $cond) "Ready") (eq (dig "status" "" $cond) "True") -}}
+{{-       $ready = true -}}
+{{-     else -}}
+{{-       $failing = append $failing (printf "%s (%s): %s" (dig "type" "" $cond) (dig "status" "" $cond) (dig "message" "" $cond)) -}}
+{{-     end -}}
+{{-   end -}}
+{{- end -}}
+{{- if $ready -}}
+{{- else if $dsc -}}
+================================================================================
+
+  OPENSHIFT AI NOT CONVERGED — as of the start of this operation
+
+  The DataScienceCluster "{{ $dscName }}" existed but had not yet reported
+  Ready:
+    phase: {{ $phase }}
+    conditions:
+{{- range $cond := $failing }}
+    - {{ $cond }}
+{{- end }}
+{{- if not $failing }}
+    (no status conditions reported yet)
+{{- end }}
+
+  A post-install/post-upgrade hook Job blocks this install until the
+  DataScienceCluster reports Ready, bounded by dscWaitTimeoutSeconds
+  ({{ .Values.dscWaitTimeoutSeconds }}s by default; the helm --timeout must exceed it). The hook Job:
+    {{ $jobName }} (namespace {{ $jobNs }})
+  If this install completed successfully, the cluster has since converged —
+  verify with:
+    oc get dsc {{ $dscName }}
+  If the wait hook timed out instead, its failed Job persists and its log
+  carries the last-observed DataScienceCluster snapshot:
+    oc logs job/{{ $jobName }} -n {{ $jobNs }}
+
+================================================================================
+{{- else -}}
+The DataScienceCluster "{{ $dscName }}" does not exist yet; this install
+creates it, and a post-install/post-upgrade hook Job then blocks until it
+reports Ready (bounded by dscWaitTimeoutSeconds,
+{{ .Values.dscWaitTimeoutSeconds }}s by default). The hook Job:
+  {{ $jobName }} (namespace {{ $jobNs }})
+Track progress with `oc get dsc {{ $dscName }} -w`; if the hook times out,
+the failed Job's log carries the diagnostics:
+  oc logs job/{{ $jobName }} -n {{ $jobNs }}
+{{- end -}}
+{{- end -}}

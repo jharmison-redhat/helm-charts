@@ -3,8 +3,8 @@ name: openshift-ai
 description: >
   A chart to deploy OpenShift AI and manage DataScienceClusters
 type: application
-version: 0.5.0
-appVersion: 0.5.0
+version: 0.6.0
+appVersion: 0.6.0
 
 dependencies:
   - name: common

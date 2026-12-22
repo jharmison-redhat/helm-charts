@@ -1,0 +1,112 @@
+{{- if .Values.dataScienceCluster.create }}
+{{- $dsc := include "openshift-ai.dsc.identity" . | fromJson -}}
+{{- $wait := int (include "openshift-ai.waitSeconds.validated" (dict "field" "dscWaitTimeoutSeconds" "value" .Values.dscWaitTimeoutSeconds)) -}}
+{{- $fullname := include "openshift-ai.hookSurface.fullname" (dict "root" . "family" "dsc-wait") -}}
+{{- $deadline := add $wait 30 -}}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $fullname }}
+  namespace: redhat-ods-applications
+  labels:
+    {{- include "openshift-ai.hookSurface.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $fullname }}
+  labels:
+    {{- include "openshift-ai.hookSurface.labels" . | nindent 4 }}
+rules:
+  # Read-only and resource-name-scoped to the one DataScienceCluster this
+  # chart renders (cluster-scoped, so a Role cannot grant it). The hook is a
+  # pure wait — there is nothing to patch, create, or delete.
+  - apiGroups:
+      - {{ $dsc.group }}
+    resources:
+      - {{ $dsc.plural }}
+    resourceNames:
+      - {{ $dsc.name }}
+    verbs:
+      - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $fullname }}
+  labels:
+    {{- include "openshift-ai.hookSurface.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $fullname }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $fullname }}
+    namespace: redhat-ods-applications
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $fullname }}
+  namespace: redhat-ods-applications
+  labels:
+    {{- include "openshift-ai.hookSurface.labels" . | nindent 4 }}
+data:
+  hook-preamble.sh: |-
+    {{- include "common.hook-preamble" . | nindent 4 }}
+  wait-for.sh: |-
+    {{- include "common.wait-for" . | nindent 4 }}
+  wait-dsc-ready.sh: |-
+    {{- .Files.Get "files/dsc-wait/wait-dsc-ready.sh" | nindent 4 }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $fullname }}
+  namespace: redhat-ods-applications
+  labels:
+    {{- include "openshift-ai.hookSurface.labels" . | nindent 4 }}
+  annotations:
+    # The negative weight runs this wait before the chart's other
+    # post-install hooks, so their own wait budgets start only after the
+    # DataScienceCluster reports Ready. Recreated on every install/upgrade so
+    # the immutable Job spec is never rejected; the hook-succeeded policy
+    # removes the Job when the wait succeeds while a failed Job persists for
+    # `oc logs` diagnostics. The supporting resources are ordinary release
+    # manifests.
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "-5"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: {{ $deadline }}
+  template:
+    metadata:
+      labels:
+        {{- include "openshift-ai.hookSurface.labels" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ $fullname }}
+      restartPolicy: Never
+      containers:
+        - name: wait-dsc-ready
+          image: {{ .Values.global.toolsImage }}
+          securityContext:
+            {{- include "common.hook-security-context" . | nindent 12 }}
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/bash", "/config/wait-dsc-ready.sh"]
+          env:
+            - name: WAIT_TIMEOUT
+              value: {{ $wait | quote }}
+            - name: DSC_OC_RESOURCE
+              value: {{ printf "%s.%s/%s" $dsc.plural $dsc.group $dsc.name | quote }}
+          volumeMounts:
+            - name: config
+              mountPath: /config
+      volumes:
+        - name: config
+          configMap:
+            name: {{ $fullname }}
+            defaultMode: 493
+{{- end }}

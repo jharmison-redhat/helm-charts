@@ -1,9 +1,10 @@
 {{- if .Values.dataScienceCluster.create }}
+{{- $dsc := include "openshift-ai.dsc.identity" . | fromJson }}
 ---
-apiVersion: datasciencecluster.opendatahub.io/v2
-kind: DataScienceCluster
+apiVersion: {{ $dsc.apiVersion }}
+kind: {{ $dsc.kind }}
 metadata:
-  name: default-dsc
+  name: {{ $dsc.name }}
 {{- if .Values.dataScienceCluster.components }}
 spec:
   components:

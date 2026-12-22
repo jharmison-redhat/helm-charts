@@ -1,22 +1,24 @@
 {{- if and (eq (include "openshift-ai.maasManaged" .) "true") (eq (include "openshift-ai.maasDb.wiring" .) "externalCluster") }}
 {{- include "openshift-ai.maasDb.validated" . -}}
 {{- $external := dig "externalCluster" dict .Values.maasDb }}
-{{- $poll := include "openshift-ai.hookSurface.fullname" (dict "root" . "family" "maas-db") }}
-# Writer Role: create cannot be resourceName-scoped (the Kubernetes RBAC
-# invariant — the Job must create the target secret when absent), so it stays
-# unscoped in this namespace only; get/patch are scoped to the target secret.
+{{- $infra := .Values.maasDb.infraNamespace }}
+{{- $fullname := include "openshift-ai.hookSurface.fullname" (dict "root" . "family" "maas-db") }}
+# The grants are cluster-scoped because neither namespace is guaranteed to
+# exist when this chart applies: the target namespace is product-created (a
+# Role in it cannot be used) and the source namespace is whatever
+# maasDb.externalCluster points at. Every rule except the documented create
+# is name-scoped; a name-scoped secret rule matches the name in ANY
+# namespace, which is the reach the product-created target requires.
 apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
+kind: ClusterRole
 metadata:
-  name: create-maas-db-config
-  namespace: redhat-ods-applications
+  name: {{ $fullname }}
+  labels:
+    {{- include "openshift-ai.hookSurface.labels" . | nindent 4 }}
 rules:
-  - apiGroups:
-      - ""
-    resources:
-      - secrets
-    verbs:
-      - create
+  # The target secret: get/patch drive the wiring hook's conditional-write
+  # convergence, delete the pre-delete walk-back (proof-gated in the
+  # script, never applied to foreign content).
   - apiGroups:
       - ""
     resources:
@@ -26,31 +28,19 @@ rules:
     verbs:
       - get
       - patch
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: create-maas-db-config
-  namespace: redhat-ods-applications
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: Role
-  name: create-maas-db-config
-subjects:
-  - kind: ServiceAccount
-    name: create-maas-db-config
-    namespace: redhat-ods-applications
----
-# Source Role: read-only, scoped to the referenced CNPG Cluster's bootstrap
-# secret. It renders with metadata.namespace set to the Cluster's namespace,
-# which exists at apply — the standalone postgres-cluster release installs
-# before this chart.
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata:
-  name: create-maas-db-config
-  namespace: {{ $external.namespace }}
-rules:
+      - delete
+  # create is the one grant RBAC cannot scope by name (the Kubernetes
+  # invariant), and it cannot be namespace-scoped either — the target
+  # namespace is product-created and may not exist at apply. Called out in
+  # the README per the chart's ownership discipline.
+  - apiGroups:
+      - ""
+    resources:
+      - secrets
+    verbs:
+      - create
+  # The source secret, read-only: the referenced CNPG Cluster's bootstrap
+  # secret, name-scoped.
   - apiGroups:
       - ""
     resources:
@@ -59,47 +49,27 @@ rules:
       - {{ printf "%s-app" $external.name | quote }}
     verbs:
       - get
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: create-maas-db-config
-  namespace: {{ $external.namespace }}
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: Role
-  name: create-maas-db-config
-subjects:
-  - kind: ServiceAccount
-    name: create-maas-db-config
-    namespace: redhat-ods-applications
----
-# Poll Role: the mirror Job polls for the maas-controller's migrated copy of
-# the secret in the infrastructure namespace, which may not exist when this
-# chart applies — a Role there cannot be used, so the grant is a cluster-scoped
-# one, read-only and name-scoped to the migrated secret.
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: {{ $poll }}
-rules:
+  # The product-created infrastructure namespace, read-only: the wire
+  # hook's bounded wait.
   - apiGroups:
       - ""
     resources:
-      - secrets
+      - namespaces
     resourceNames:
-      - maas-db-config
+      - {{ $infra | quote }}
     verbs:
       - get
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: {{ $poll }}
+  name: {{ $fullname }}
+  labels:
+    {{- include "openshift-ai.hookSurface.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: {{ $poll }}
+  name: {{ $fullname }}
 subjects:
   - kind: ServiceAccount
     name: create-maas-db-config
