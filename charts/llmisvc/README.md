@@ -172,7 +172,7 @@ differences:
 - The vestigial `maas.subjects` key is dropped (no template consumed it); per-model `routing`/`maasModelRef` replace
   `maas.enabled`.
 - The historical `router.gateway` passthrough rendered the whole values tree under `spec.router.gateway` (`toYaml .` on
-  the root context); the gateway choice now follows `routing`, and the route shape comes from the referenced preset.
+  the root context); the gateway choice follows `routing`, and the route shape comes from the referenced preset.
 - The historical `router.createRoute`/`router.route` values surface is cut — no per-release route values exist; the
   route shape is supplied by the `maas-models-router-route` preset from the `maas-models` chart (see the
   `servingDefaults.baseRefs` default).

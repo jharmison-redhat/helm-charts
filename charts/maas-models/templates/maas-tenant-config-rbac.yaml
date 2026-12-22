@@ -4,9 +4,8 @@
 # get/patch only, resource-name-scoped to the product's fixed singleton name.
 # The release installs after platform convergence (the documented
 # prerequisite), so the product namespace exists at apply and the grant is an
-# ordinary Role here — the pre-split chart's cluster-scoped workaround is
-# gone. The ServiceAccount subject lives in the release namespace (a
-# cross-namespace subject reference).
+# ordinary Role here. The ServiceAccount subject lives in the release
+# namespace (a cross-namespace subject reference).
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role

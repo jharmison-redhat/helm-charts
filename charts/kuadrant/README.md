@@ -147,7 +147,7 @@ family (`rhcl-operator.v1.5.1` via the `stable-1.5` channel; the 1.5 operator fa
 their readiness waits and gates on the rhcl CSV instead). The hardened `Authorino` custom resource applied (three
 replicas, `clusterWide: true`, `evaluatorCacheSize: 32`), and the authorino-patch set hook completed on the first run —
 the operator-created `authorino` Deployment received the 24Gi/8Gi memory resources and `GOMEMLIMIT=21GiB` (the expanded
-gitops-reference sizing, applied as deployment values since the chart moved to its conservative defaults) with the
+gitops-reference sizing, applied as deployment values because the chart's defaults are conservative) with the
 `kuadrant/authorino-patch` proof annotation recording the true priors (empty resources, no GOMEMLIMIT). The
 post-hardening completion sample through the MaaS gateway returned 10/10 HTTP 200 (zero bare-503s, baseline 4/10) with
 zero `wasm_fail_stream` occurrences on the serving gateway pods, and the authorino hardening survived the operator churn

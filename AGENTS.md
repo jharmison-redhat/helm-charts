@@ -110,8 +110,7 @@ Source parity is not a goal — the contract is correct behavior under normal He
   dependency pin bump, never as new per-chart copies; the admission boundary is the library template itself, not script
   payloads — shared non-script partials are admitted as well (a shared naming template, if one lands, is the canonical
   case). A ConfigMap that globs (e.g. kuadrant's `files/*` glob) must not be able to absorb sibling families' scripts —
-  the no-root-level-script-leakage invariant is guarded by a unit test
-  (`test_configmap_cannot_absorb_sibling_scripts`).
+  the no-root-level-script-leakage invariant is guarded by a unit test (`test_configmap_cannot_absorb_sibling_scripts`).
 
 ## Chart independence and the umbrella example
 
@@ -224,10 +223,10 @@ OCI tag: the gate checks tag existence only, and nothing at the registry level p
 
 ## Verification commands
 
-Because push-to-main is no longer linted except by the publish gate, run `chart_ci.py lint-local` for every changed
-chart and the umbrella before committing. The helpers run under Python 3.13 with PyYAML from the pinned requirements;
-use `uv` locally (first use downloads the 3.13 interpreter and the pinned dependency, then reuses the cache, and
-`--offline` works after that provisioning):
+Push-to-main is linted only by the publish gate, so run `chart_ci.py lint-local` for every changed chart and the
+umbrella before committing. The helpers run under Python 3.13 with PyYAML from the pinned requirements; use `uv` locally
+(first use downloads the 3.13 interpreter and the pinned dependency, then reuses the cache, and `--offline` works after
+that provisioning):
 
 ```sh
 uv run --no-project --python 3.13 --with-requirements .github/workflows/requirements.txt \

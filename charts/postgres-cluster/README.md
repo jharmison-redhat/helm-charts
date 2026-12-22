@@ -17,7 +17,8 @@ entry of `databases` need the Database CRD introduced in 1.25.0, and disabling d
 `managed.services.disabledDefaultServices` from 1.24.0.
 
 The release namespace is free (the `namespace` value defaults to the release namespace); co-locate the cluster with the
-workload that consumes it — the umbrella example installs it into `keycloak`.
+workload that consumes it — the umbrella example provisions the MaaS database into a dedicated
+`redhat-ai-gateway-database` namespace, and the keycloak chart pins its backing cluster into `keycloak`.
 
 Usage
 -----
