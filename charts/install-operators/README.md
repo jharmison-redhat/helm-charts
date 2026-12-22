@@ -44,6 +44,14 @@ OperatorGroup, etc.) including the following features:
   weight 1, after the weight-0 Subscription set Jobs (Helm executes hooks in ascending weight order): under
   `installPlanApproval: Manual` the approval Job polls for an InstallPlan the Subscription produces, so the Subscription
   has to exist first.
+- Waiting for operator readiness with a `post-install,post-upgrade` CSV-wait hook (hook weight 10, after the approval
+  Job at weight 1), so the release does not report success while the operator is still installing. For each enabled
+  operator it waits until the operator's CSVs all report `Succeeded`: the entry's explicit CSVs (`approveCSVs`, plus
+  `startingCSV` under `installPlanApproval: Manual`) when any are configured, or otherwise every CSV labeled for the
+  operator in its namespace. The script polls unbounded by design — Helm's `--timeout` is the intended backstop that
+  surfaces a stuck CSV as a failed install, so raise `--timeout` on the invoking command if CSV installs are expected to
+  take longer. On failure the hook Job persists for `oc logs`, the install reports failure, and a re-run converges once
+  the CSVs succeed.
 
 An example `values.yaml` you could use to actuate some of these features would look like this:
 
@@ -87,15 +95,16 @@ Release namespace
 
 The release namespace hosts the subscription-management and namespace-ensure hook Jobs: the operator namespaces are
 ensured by hook, never release-owned, and uninstall never removes them. When `installPlanApproval: Manual` or
-`approveCSVs` are set, the InstallPlan approval Job renders in each operator namespace instead. The hook Jobs run as
-non-root — the platform's restricted SCCs assign the namespace's range UID to the UID-less hook pods, which carry a
-restricted-compatible securityContext — so hardened namespaces work, in the release namespace and in each operator
-namespace alike. The chart cannot be installed into the `default` namespace: that namespace's configuration assigns no
-SCC, so the UID-less non-root proof falls through to the stock image's root user and the hook pods are rejected. Every
-hook Job in this repo's charts runs the shared `global.toolsImage`, which defaults to the image served by the cluster's
-internal registry (`image-registry.openshift-image-registry.svc:5000/openshift/tools:latest`) — override it via
-`global.toolsImage` on clusters where that image is not present, disconnected clusters for example. Co-locating the
-release with an operators' namespace suits single-namespace topologies (for example
+`approveCSVs` are set, the InstallPlan approval Job renders in each operator namespace instead; the CSV readiness-wait
+Job renders in every enabled operator's namespace. The hook Jobs run as non-root — the platform's restricted SCCs assign
+the namespace's range UID to the UID-less hook pods, which carry a restricted-compatible securityContext — so hardened
+namespaces work, in the release namespace and in each operator namespace alike. The chart cannot be installed into the
+`default` namespace: that namespace's configuration assigns no SCC, so the UID-less non-root proof falls through to the
+stock image's root user and the hook pods are rejected. Every hook Job in this repo's charts runs the shared
+`global.toolsImage`, which defaults to the image served by the cluster's internal registry
+(`image-registry.openshift-image-registry.svc:5000/openshift/tools:latest`) — override it via `global.toolsImage` on
+clusters where that image is not present, disconnected clusters for example. Co-locating the release with an operators'
+namespace suits single-namespace topologies (for example
 `helm install <name> charts/install-operators -n openshift-storage`); otherwise use any existing namespace. Installing
 into a namespace created by `--create-namespace` or pre-created manually takes the ensure hook's merge path: the chart's
 labels land, and the chart's creation-proof annotation exists only on namespaces the hook creates itself (informational
@@ -137,9 +146,10 @@ RBAC
 ---
 
 The hook service accounts are scoped to exactly what their scripts do: `get`/`patch`/`delete` on the named Subscription
-in its namespace, and `get`/`patch` on the named Namespaces. Kubernetes RBAC cannot scope `create` by resource name, so
-creating a Subscription or Namespace requires one unscoped `create` grant per hook — the single exception to the
-name-scoping rule, and the reason the chart creates objects only when they are absent rather than re-creating them.
+in its namespace, `get`/`patch` on the named Namespaces, and read-only `get`/`list` on the CSVs in each operator's
+namespace (the readiness wait). Kubernetes RBAC cannot scope `create` by resource name, so creating a Subscription or
+Namespace requires one unscoped `create` grant per hook — the single exception to the name-scoping rule, and the reason
+the chart creates objects only when they are absent rather than re-creating them.
 
 Understanding what to put in values
 ---

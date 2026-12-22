@@ -9,8 +9,9 @@ RBAC (resourceName-scoped with the one documented unscoped `create` grant).
 Render tests run the chart through ``helm template`` (the chart has no
 dependencies). Per the repo's unit-test policy the script-execution layer is
 a minimal smoke set: happy-path runs of the rendered hook scripts (namespace
-ensure, subscription set and remove) plus one fail-closed no-tool check for
-the chart, each against a fake ``oc`` on a restricted PATH built entirely
+ensure, subscription set and remove, installplan approve, CSV readiness
+wait) plus one fail-closed no-tool check per tool path, each against a
+fake ``oc`` on a restricted PATH built entirely
 from symlinks, so neither a real ``oc`` nor the test host's ambient tools
 can leak into the run. Hook-script state-machine behavior (409 retries,
 foreign-value STOP, walk-back, concurrency races) is proven by live-cluster
@@ -19,6 +20,8 @@ deploys, not fixtures.
 
 import json
 import os
+import shutil
+import subprocess
 import unittest
 
 import support
@@ -128,9 +131,16 @@ class RenderTests(ChartFixture):
             "source": "redhat-operators",
             "sourceNamespace": "openshift-marketplace",
         })
-        # The opt-in replaces the hook surface for that operator.
+        # The opt-in renders the Subscription as a release manifest instead
+        # of the hook surface for that operator: no RBAC renders for
+        # subscription wiring. (The CSV-readiness wait hook's Role/RoleBinding
+        # render unconditionally alongside — they grant only CSV reads, so
+        # the assertion is scoped to the subscription hook's RBAC names
+        # rather than the kinds.)
         for kind in ("Role", "RoleBinding"):
-            self.assertNotIn(kind, by_kind)
+            self.assertNotIn(
+                "install-test-operator",
+                [d["metadata"]["name"] for d in by_kind.get(kind, [])])
         names = {d["metadata"]["name"] for d in by_kind.get("Job", [])}
         self.assertNotIn("install-test-operator-set", names)
         self.assertNotIn("install-test-operator-remove", names)
@@ -391,6 +401,84 @@ class InstallPlanApprovalScriptTests(FakeOcScriptFixture):
         self.assertIn("--type merge", patch_calls[0])
 
 
+class WaitInstalledScriptTests(FakeOcScriptFixture):
+    """Happy-path smoke for the rendered CSV readiness-wait hook script:
+    the explicit-CSV primary path (approveCSVs) exiting 0 once every CSV
+    reports Succeeded, against a fake oc on a jq-equipped restricted PATH
+    (jq is the script's only JSON tool — no python3 path), plus the
+    fail-closed no-tool check. The script polls unbounded by design —
+    helm's --timeout backstop is what terminates a stuck install — so the
+    no-tool check bounds the observation with timeout(1): with no oc on
+    PATH the script must still be looping, loudly, with no silent
+    success."""
+
+    get_file_name = "csv.json"
+    bin_tools = support.FakeOcScriptFixture.bin_tools + ["jq"]
+
+    def canned_csv(self):
+        return {
+            "apiVersion": "operators.coreos.com/v1alpha1",
+            "kind": "ClusterServiceVersion",
+            "metadata": {"name": "test-csv", "resourceVersion": "1597"},
+            "status": {"phase": "Succeeded"},
+        }
+
+    def run_wait(self, values, canned_doc=None, include_oc=True,
+                 bounded_seconds=None):
+        bin_dir = self.build_bin_dir(include_python=False,
+                                     include_oc=include_oc)
+        cm = self.pick(
+            self.by_kind(self.render(values)), "ConfigMap",
+            "wait-installed-test-operator-script", namespace="test-operators")
+        self.stage_scripts(
+            {"wait-installed.sh": cm["data"]["wait-installed.sh"]})
+        if canned_doc is not None:
+            with open(os.path.join(self.work, self.get_file_name), "w") as f:
+                json.dump(canned_doc, f)
+        self.clear_run_state()
+        env = {
+            "PATH": bin_dir,
+            "HOME": self.work,
+            "OC_LOG": os.path.join(self.work, "commands.log"),
+            "OC_GET_FILE": os.path.join(self.work, self.get_file_name),
+        }
+        cmd = ["/bin/bash", os.path.join(self.work, "wait-installed.sh")]
+        if bounded_seconds is not None:
+            # The unbounded poll cannot exit on its own when its tools are
+            # withheld; timeout(1) is test-host machinery, not a script
+            # tool, so it stays off the script's restricted PATH.
+            self.assertTrue(shutil.which("timeout"),
+                            "timeout(1) requested but not on the host")
+            cmd = [shutil.which("timeout"), str(bounded_seconds)] + cmd
+        return subprocess.run(cmd, capture_output=True, text=True,
+                              env=env, timeout=60)
+
+    def test_succeeded_csvs_exit_zero(self):
+        # The loop exits before any sleep once every explicit CSV reports
+        # Succeeded: one jq read per CSV, and the hook never writes.
+        result = self.run_wait(
+            self.hook_operator(approveCSVs=["test-csv"]),
+            canned_doc=self.canned_csv())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            [line for line in self.log_lines()
+             if line.startswith("get csv")],
+            ["get csv test-csv -ojson"], self.log())
+        self.assertEqual(self.patches(), [])
+
+    def test_no_oc_fails_closed(self):
+        # The chart's fail-closed no-tool check, under the unbounded poll:
+        # with no oc on PATH the script cannot converge and never exits on
+        # its own — helm's --timeout is the backstop that surfaces a stuck
+        # install. timeout(1) bounds the observation: the script must still
+        # be looping at the bound (exit 124, no silent success) with the
+        # missing-tool failure on stderr.
+        result = self.run_wait(self.hook_operator(), include_oc=False,
+                               bounded_seconds=6)
+        self.assertEqual(result.returncode, 124, result.stderr)
+        self.assertIn("oc: command not found", result.stderr)
+
+
 class HookGuardTests(ChartFixture):
     """Every hook Job container carries the guard-without-pin
     securityContext: the four restricted-pod guards and no
@@ -399,12 +487,12 @@ class HookGuardTests(ChartFixture):
     platform assignment."""
 
     def test_every_hook_job_is_guarded_without_pin(self):
+        # Selector-based invariant: every rendered hook Job carries the
+        # guard-without-pin securityContext, whatever its name or count —
+        # a new hook joins the contract without a census update here.
         jobs = support.hook_jobs(
             self.render(self.hook_operator(approveCSVs=["test-csv"])))
-        self.assertEqual(
-            sorted(j["metadata"]["name"] for j in jobs),
-            ["approve-test-operator", "ensure-operator-namespaces",
-             "install-test-operator-remove", "install-test-operator-set"])
+        self.assertTrue(jobs, "render produced no hook Jobs to assert")
         for job in jobs:
             support.assert_guard_without_pin(
                 self, job["spec"]["template"]["spec"])

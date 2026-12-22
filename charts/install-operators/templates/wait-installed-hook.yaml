@@ -1,0 +1,89 @@
+{{- range $operator, $config := .Values.operators }}
+{{- if eq (include "install-operators.operatorEnabled" $config) "true" }}
+{{- $opNamespace := include "install-operators.operatorNamespace" $config }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: wait-installed-{{ $operator }}
+  namespace: {{ $opNamespace }}
+  labels:
+    {{- include "install-operators.labels" $ | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: wait-installed-{{ $operator }}
+  namespace: {{ $opNamespace }}
+  labels:
+    {{- include "install-operators.labels" $ | nindent 4 }}
+rules:
+  - apiGroups:
+      - operators.coreos.com
+    resources:
+      - clusterserviceversions
+    verbs:
+      - get
+      - list
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: wait-installed-{{ $operator }}
+  namespace: {{ $opNamespace }}
+  labels:
+    {{- include "install-operators.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: wait-installed-{{ $operator }}
+subjects:
+- kind: ServiceAccount
+  name: wait-installed-{{ $operator }}
+  namespace: {{ $opNamespace }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: wait-installed-{{ $operator }}-script
+  namespace: {{ $opNamespace }}
+  labels:
+    {{- include "install-operators.labels" $ | nindent 4 }}
+data:
+  wait-installed.sh: |-
+    {{- tpl ($.Files.Get "files/wait-installed.sh") (list $operator $config $opNamespace) | nindent 4 }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: wait-installed-{{ $operator }}
+  namespace: {{ $opNamespace }}
+  labels:
+    {{- include "install-operators.labels" $ | nindent 4 }}
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation
+    helm.sh/hook-weight: "10"
+spec:
+  backoffLimit: 4
+  template:
+    spec:
+      serviceAccountName: wait-installed-{{ $operator }}
+      restartPolicy: Never
+      containers:
+        - name: wait-installed
+          image: {{ $.Values.global.toolsImage }}
+          imagePullPolicy: IfNotPresent
+          command: ["/mnt/wait-installed.sh"]
+          securityContext:
+            {{- include "common.hook-security-context" . | nindent 12 }}
+          volumeMounts:
+            - name: wait-installed-script
+              mountPath: /mnt
+      volumes:
+        - name: wait-installed-script
+          configMap:
+            name: wait-installed-{{ $operator }}-script
+            defaultMode: 493
+{{- end }}
+{{- end }}

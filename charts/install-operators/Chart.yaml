@@ -2,8 +2,8 @@ apiVersion: v2
 name: install-operators
 description: A chart to install Operators on OpenShift from OLM v0, including Manual InstallPlan approvals
 type: application
-version: 0.3.5
-appVersion: 0.3.5
+version: 0.3.6
+appVersion: 0.3.6
 
 dependencies:
   - name: common
