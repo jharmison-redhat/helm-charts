@@ -12,6 +12,7 @@ import base64
 import bisect
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -26,6 +27,8 @@ TOKEN_RETRIES = 3
 TOKEN_RETRY_DELAY_SECONDS = 5
 ACCEPT = ("application/vnd.oci.image.manifest.v1+json, "
           "application/vnd.docker.distribution.manifest.v2+json")
+
+_DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
 
 
 class RegistryError(Exception):
@@ -80,6 +83,15 @@ def fetch_token(repo):
     return token
 
 
+def _manifest_response(repo, ref, token):
+    """Open the manifest request for ``repo``:``ref``; the caller closes it."""
+    url = f"https://ghcr.io/v2/{repo}/manifests/{ref}"
+    return _open(url, headers={
+        "Authorization": f"Bearer {token}",
+        "Accept": ACCEPT,
+    })
+
+
 def probe_manifest(repo, tag, token):
     """Manifest check with an explicit Accept header; without it ghcr returns
     404 even for existing tags.
@@ -87,16 +99,32 @@ def probe_manifest(repo, tag, token):
     Returns True when the tag exists (HTTP 200), False when absent (404);
     raises RegistryError for any other status or a network failure.
     """
-    url = f"https://ghcr.io/v2/{repo}/manifests/{tag}"
-    with _open(url, headers={
-        "Authorization": f"Bearer {token}",
-        "Accept": ACCEPT,
-    }) as response:
+    with _manifest_response(repo, tag, token) as response:
         if response.status == 200:
             return True
         if response.status == 404:
             return False
         raise RegistryError(f"manifest probe for {repo}:{tag} returned HTTP {response.status}")
+
+
+def probe_manifest_digest(repo, ref, token):
+    """Content digest of the manifest at ``repo``:``ref``; None when absent.
+
+    Returns the ``sha256:<64 hex>`` string from the Docker-Content-Digest
+    header. Raises RegistryError for any other status, a missing or
+    malformed digest header, or a network failure: callers deciding whether
+    to push must never read an unreadable registry state as an absent tag.
+    """
+    with _manifest_response(repo, ref, token) as response:
+        if response.status == 404:
+            return None
+        if response.status != 200:
+            raise RegistryError(f"manifest probe for {repo}:{ref} returned HTTP {response.status}")
+        digest = response.headers.get("Docker-Content-Digest", "")
+        if not _DIGEST_RE.fullmatch(digest):
+            raise RegistryError(f"manifest probe for {repo}:{ref} carried no "
+                                f"usable Docker-Content-Digest header")
+        return digest
 
 
 def canary_ok(registry, chart_names):

@@ -481,6 +481,33 @@ class UrllibTransportTest(unittest.TestCase):
         with self.assertRaises(chart_versions.RegistryError):
             chart_versions.probe_manifest("r", "1.0.0", "t")
 
+    def test_digest_probe_200_returns_header_digest(self):
+        self.urlopen.return_value = self.response(200)
+        self.urlopen.return_value.headers = {
+            "Docker-Content-Digest": "sha256:" + "a" * 64}
+        digest = chart_versions.probe_manifest_digest("r", "1.0.0", "t")
+        self.assertEqual(digest, "sha256:" + "a" * 64)
+        request = self.urlopen.call_args.args[0]
+        self.assertEqual(request.headers["Accept"], chart_versions.ACCEPT)
+
+    def test_digest_probe_404_absent(self):
+        self.urlopen.return_value = self.response(404)
+        self.assertIsNone(chart_versions.probe_manifest_digest("r", "1.0.0", "t"))
+
+    def test_digest_probe_missing_or_malformed_header_fatal(self):
+        for headers in ({},
+                        {"Docker-Content-Digest": "sha256:abc"},
+                        {"Docker-Content-Digest": "sha256:" + "A" * 64}):
+            self.urlopen.return_value = self.response(200)
+            self.urlopen.return_value.headers = headers
+            with self.assertRaises(chart_versions.RegistryError):
+                chart_versions.probe_manifest_digest("r", "1.0.0", "t")
+
+    def test_digest_probe_other_status_fatal(self):
+        self.urlopen.return_value = self.response(500)
+        with self.assertRaises(chart_versions.RegistryError):
+            chart_versions.probe_manifest_digest("r", "1.0.0", "t")
+
 
 class CanaryTest(unittest.TestCase):
     def setUp(self):
@@ -735,6 +762,203 @@ class PublishOrderTest(unittest.TestCase):
         self.assertIn("::error::dependency cycle", err.getvalue())
         self.assertIn("cyc-a", err.getvalue())
         self.assertIn("cyc-b", err.getvalue())
+
+
+class PushRegistryTest(unittest.TestCase):
+    """push_registry: same-archive retry, tag prechecks, and verification.
+
+    Helm subprocesses and registry probes are stubbed, and sleeps are
+    recorded rather than run; probe results are supplied exactly in the
+    order the code must consume them so over-probing fails the test.
+    """
+
+    ARCHIVE = "c-1.0.0.tgz"
+    DESTINATION = "oci://ghcr.io/o/helm-charts"
+    REPO = "ghcr.io/o/helm-charts/c"
+    TAG = "1.0.0"
+    DIGEST_A = "sha256:" + "5e" * 32
+    DIGEST_B = "sha256:" + "f7" * 32
+
+    def tag_not_found(self, digest):
+        return (f'Error: failed to perform "Tag" on destination: '
+                f"{digest}: not found\n").encode()
+
+    def push_success(self, digest):
+        return (f"Pushed: {self.REPO}:{self.TAG}\nDigest: {digest}\n").encode()
+
+    def setUp(self):
+        self.push_results = []
+        self.probe_results = []
+        self.push_calls = []
+        self.probe_calls = []
+        self.helm_ctx = mock.patch.object(chart_ci.subprocess, "run")
+        self.helm = self.helm_ctx.start()
+        self.addCleanup(self.helm_ctx.stop)
+
+        def helm(args, **kwargs):
+            self.push_calls.append(args)
+            code, output = self.push_results.pop(0)
+            return subprocess.CompletedProcess(args, code, stdout=output)
+
+        self.helm.side_effect = helm
+        token_ctx = mock.patch.object(chart_versions, "fetch_token",
+                                      return_value="tok")
+        token_ctx.start()
+        self.addCleanup(token_ctx.stop)
+        self.probe_ctx = mock.patch.object(
+            chart_versions, "probe_manifest_digest")
+        self.probe = self.probe_ctx.start()
+        self.addCleanup(self.probe_ctx.stop)
+
+        def probe(repo, tag, token):
+            self.probe_calls.append((repo, tag))
+            return self.probe_results.pop(0)
+
+        self.probe.side_effect = probe
+        self.slept_ctx = mock.patch.object(chart_ci.time, "sleep")
+        self.slept = self.slept_ctx.start()
+        self.addCleanup(self.slept_ctx.stop)
+        self.stderr = io.StringIO()
+        err_ctx = mock.patch("sys.stderr", new=self.stderr)
+        err_ctx.start()
+        self.addCleanup(err_ctx.stop)
+
+    def make_archive(self):
+        path = os.path.join(tempfile.mkdtemp(), self.ARCHIVE)
+        with open(path, "wb") as f:
+            f.write(b"chart archive bytes")
+        os.utime(path, (1700000000, 1700000000))
+        return path
+
+    def run_push(self, archive=None):
+        chart_ci.push_registry(archive or self.ARCHIVE, self.DESTINATION,
+                               "c", self.TAG)
+
+    def backoffs(self):
+        return [call.args[0] for call in self.slept.call_args_list]
+
+    def test_retries_same_archive_then_succeeds(self):
+        path = self.make_archive()
+        before = (os.path.getmtime(path), Path(path).read_bytes())
+        self.probe_results = [None, None, self.DIGEST_A]
+        self.push_results = [
+            (1, self.tag_not_found(self.DIGEST_A)),
+            (0, self.push_success(self.DIGEST_A)),
+        ]
+        self.run_push(path)
+        self.assertEqual(self.push_calls, [
+            ["helm", "push", path, self.DESTINATION],
+            ["helm", "push", path, self.DESTINATION],
+        ])
+        self.assertEqual(self.probe_calls, [(self.REPO, self.TAG)] * 3)
+        self.assertEqual(self.backoffs(), [60])
+        self.assertEqual((os.path.getmtime(path), Path(path).read_bytes()),
+                         before)
+
+    def test_bounded_exhaustion_fails_without_repackage(self):
+        self.probe_results = [None] * 4
+        self.push_results = [(1, self.tag_not_found(self.DIGEST_A))] * 4
+        with self.assertRaises(SystemExit):
+            self.run_push()
+        self.assertEqual(len(self.push_calls), 4)
+        self.assertEqual(len({tuple(call) for call in self.push_calls}), 1)
+        self.assertEqual(self.backoffs(), [60, 120, 180])
+        self.assertIn("still reported the Tag-not-found",
+                      self.stderr.getvalue())
+
+    def test_unexpected_error_fails_fast(self):
+        self.probe_results = [None]
+        self.push_results = [(1, b"Error: 401 unauthorized: bad credentials\n")]
+        with self.assertRaises(SystemExit):
+            self.run_push()
+        self.assertEqual(len(self.push_calls), 1)
+        self.slept.assert_not_called()
+        self.assertIn("outside the bounded", self.stderr.getvalue())
+
+    def test_near_miss_error_is_not_retried(self):
+        # The retry class requires 64 lowercase hex digits and the not-found
+        # tail; a similar-looking error still fails fast.
+        self.probe_results = [None]
+        self.push_results = [(1, self.tag_not_found(self.DIGEST_A.upper()))]
+        with self.assertRaises(SystemExit):
+            self.run_push()
+        self.assertEqual(len(self.push_calls), 1)
+        self.slept.assert_not_called()
+
+    def test_foreign_tag_precheck_stops_before_any_push(self):
+        self.probe_results = [self.DIGEST_B]
+        with self.assertRaises(SystemExit):
+            self.run_push()
+        self.assertEqual(self.push_calls, [])
+        self.assertIn("refusing to overwrite", self.stderr.getvalue())
+
+    def test_matching_tag_after_failed_attempt_completes(self):
+        self.probe_results = [None, self.DIGEST_A]
+        self.push_results = [(1, self.tag_not_found(self.DIGEST_A))]
+        self.run_push()
+        self.assertEqual(len(self.push_calls), 1)
+        self.assertEqual(self.backoffs(), [60])
+        self.assertIn("push complete", self.stderr.getvalue())
+
+    def test_foreign_tag_after_failure_stops_before_second_push(self):
+        # The retry precheck re-proves tag state: a digest differing from the
+        # recorded failure digest is foreign content, never overwritten.
+        self.probe_results = [None, self.DIGEST_B]
+        self.push_results = [(1, self.tag_not_found(self.DIGEST_A))]
+        with self.assertRaises(SystemExit):
+            self.run_push()
+        self.assertEqual(len(self.push_calls), 1)
+        self.assertEqual(self.backoffs(), [60])
+        self.assertIn("foreign content", self.stderr.getvalue())
+
+    def test_success_verifies_tag_digest_after_lag(self):
+        self.probe_results = [None, None, self.DIGEST_A]
+        self.push_results = [(0, self.push_success(self.DIGEST_A))]
+        self.run_push()
+        self.assertEqual(len(self.push_calls), 1)
+        self.assertEqual(self.backoffs(), [15])
+
+    def test_foreign_tag_digest_after_success_stops(self):
+        self.probe_results = [None, self.DIGEST_B]
+        self.push_results = [(0, self.push_success(self.DIGEST_A))]
+        with self.assertRaises(SystemExit):
+            self.run_push()
+        self.assertEqual(len(self.push_calls), 1)
+        self.slept.assert_not_called()
+        self.assertIn("foreign content", self.stderr.getvalue())
+
+    def test_verification_exhaustion_never_pushes_again(self):
+        self.probe_results = [None] * 5
+        self.push_results = [(0, self.push_success(self.DIGEST_A))]
+        with self.assertRaises(SystemExit):
+            self.run_push()
+        self.assertEqual(len(self.push_calls), 1)
+        self.assertEqual(self.backoffs(), [15, 15, 15])
+        self.assertIn("no further push is made", self.stderr.getvalue())
+
+    def test_success_digest_disagreeing_with_failure_stops(self):
+        self.probe_results = [None, None]
+        self.push_results = [
+            (1, self.tag_not_found(self.DIGEST_A)),
+            (0, self.push_success(self.DIGEST_B)),
+        ]
+        with self.assertRaises(SystemExit):
+            self.run_push()
+        self.assertEqual(len(self.push_calls), 2)
+        self.assertEqual(self.backoffs(), [60])
+        self.assertIn("recorded", self.stderr.getvalue())
+
+    def test_changed_failure_digest_stops(self):
+        self.probe_results = [None, None]
+        self.push_results = [
+            (1, self.tag_not_found(self.DIGEST_A)),
+            (1, self.tag_not_found(self.DIGEST_B)),
+        ]
+        with self.assertRaises(SystemExit):
+            self.run_push()
+        self.assertEqual(len(self.push_calls), 2)
+        self.assertEqual(self.backoffs(), [60])
+        self.assertIn("recorded", self.stderr.getvalue())
 
 
 if __name__ == "__main__":

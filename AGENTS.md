@@ -210,8 +210,14 @@ A chart depending on another chart in this repo requires the dependency chart to
 derives a deterministic topological order from the intra-repo `dependencies:` declared in each Chart.yaml, matching the
 declared OCI repository against this run's registry (so a same-name chart from another owner never creates an edge),
 and publish-chart.yml publishes the selected charts one at a time in that order, stopping at the first failure — a
-dependent's `helm dependency build` always runs after its dependency's push. The bounded `helm dependency build` retry
-inside publish-chart.yml and manual dispatch remain the fallbacks for registry flakiness and missing-version timing.
+dependent's `helm dependency build` always runs after its dependency's push. Each chart is packaged once and pushed
+through `chart_ci.py push-registry`, which retries only the exact helm `Tag ... not found` read-back error, rechecking
+that the version tag is still absent and reusing the same archive (same bytes and mtime, hence the same manifest
+digest) for at most four attempts at 60/120/180-second backoff; it verifies the tag digest after success and never
+pushes again once helm has reported success. The bounded `helm dependency build` retry, the bounded push retry, and
+manual dispatch remain the fallbacks for registry flakiness and missing-version timing. Recover a partially published
+run with a fresh dispatch — the gate reselects every still-missing tag — and never with Re-run failed jobs, which
+re-runs the original selected matrix without the tag gate and could overwrite already-published tags.
 PR lint resolves intra-repo dependencies locally (`file://` rewrite of the prepared copies), so a PR that bumps a
 dependency chart (or its pin) lints without waiting for a publish and enforces the pin against the working-tree chart
 versions; publish resolves the real OCI pins from the registry, and the tag gate checks tag existence only. When adding

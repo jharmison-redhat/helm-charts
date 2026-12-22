@@ -49,8 +49,12 @@ jobs:
     if: ${{ needs.versions.outputs.publish == 'true' }}
     # One chart at a time in a single job: the gate's matrix is topologically
     # ordered, and a dependent's helm dependency build must run after its
-    # intra-repo dependency's helm push. The first failure stops the job;
-    # a rerun reselects every still-missing tag.
+    # intra-repo dependency's helm push. Pushes retry only the exact
+    # Tag-not-found read-back error through chart_ci.py, reusing the archive
+    # packaged once below; any other failure stops the job. Recover by a
+    # fresh dispatch, which reruns the tag gate and reselects every
+    # still-missing tag — never Re-run failed jobs, which reuses the stale
+    # selected list.
     permissions:
       contents: read
       packages: write
@@ -75,6 +79,8 @@ jobs:
       - id: package-and-push
         env:
           PUBLISH_MATRIX: ${{ needs.versions.outputs.matrix }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_ACTOR: ${{ github.actor }}
         run: |
           set -euo pipefail
 
@@ -94,5 +100,8 @@ jobs:
             python .github/workflows/chart_ci.py lint "${newpath}"
 
             helm package "${newpath}"
-            helm push "${name}-${version}.tgz" 'oci://ghcr.io/${{ github.repository_owner }}/helm-charts'
+            python .github/workflows/chart_ci.py push-registry \
+              "${name}-${version}.tgz" \
+              'oci://ghcr.io/${{ github.repository_owner }}/helm-charts' \
+              "${name}" "${version}"
           done

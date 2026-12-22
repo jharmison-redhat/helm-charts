@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Shared Helm chart CI helper: dependency resolution + lint/render.
+"""Shared Helm chart CI helper: dependency resolution + lint/render + push.
 
 Modes:
   prepare-local <chart-dir>  Copy the chart offline, rewrite intra-repo OCI deps
@@ -10,6 +10,11 @@ Modes:
   build-registry <chart-dir> In-place helm dependency build with retry (only
                              when the chart declares dependencies).
   lint <chart-dir>           helm lint + template on the given directory.
+  push-registry <archive> <oci-repository> <name> <tag>
+                             Push the packaged chart archive with bounded
+                             same-archive retry on the exact Tag-not-found
+                             read-back error, then verify the registry tag
+                             digest.
 """
 
 import os
@@ -22,11 +27,21 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import chart_metadata
+import chart_versions
 import yaml
 
-USAGE = "usage: chart_ci.py {prepare-local|lint-local|build-registry|lint} <chart-dir>"
+USAGE = ("usage: {prog} {{prepare-local|lint-local|build-registry|lint}} <chart-dir>\n"
+         "       {prog} push-registry <chart-archive> <oci-repository> <name> <tag>")
 RETRY_ATTEMPTS = 3
 RETRY_DELAY_SECONDS = 30
+PUSH_ATTEMPTS = 4
+PUSH_BACKOFF_SECONDS = (60, 120, 180)
+VERIFY_READS = 4
+VERIFY_READ_DELAY_SECONDS = 15
+
+_TAG_NOT_FOUND_RE = re.compile(
+    r'Error: failed to perform "Tag" on destination: (sha256:[0-9a-f]{64}): not found')
+_PUSH_DIGEST_RE = re.compile(r"Digest: (sha256:[0-9a-f]{64})")
 
 REPO_ROOT = os.path.abspath(
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
@@ -207,6 +222,139 @@ def build_registry(chart_dir):
             time.sleep(RETRY_DELAY_SECONDS)
 
 
+def push_registry(archive, destination, name, tag):
+    """Push a packaged chart archive with bounded same-archive retry.
+
+    Every attempt reuses the archive exactly as the caller's single
+    ``helm package`` run produced it: same bytes and mtime reproduce the
+    same OCI manifest digest, so a failed attempt's digest remains the
+    expectation for the whole push. Only helm's exact Tag-not-found
+    read-back error is retried, after rechecking the version tag through
+    the registry probe primitives; any other error fails fast. A tag
+    holding the expected digest from an earlier failed attempt counts as
+    complete; foreign or unattributable content stops the run instead of
+    being overwritten. After a successful push the registry's tag digest is
+    verified against the pushed digest with bounded read-only retries;
+    verification never pushes again.
+    """
+    repo = f"{destination.removeprefix('oci://')}/{name}"
+    print(f"chart_ci: pushing {archive} to {repo}:{tag}", file=sys.stderr)
+    expected = None
+    for attempt in range(1, PUSH_ATTEMPTS + 1):
+        if attempt > 1:
+            delay = PUSH_BACKOFF_SECONDS[attempt - 2]
+            print(f"chart_ci: retrying push in {delay}s (attempt "
+                  f"{attempt}/{PUSH_ATTEMPTS})", file=sys.stderr)
+            time.sleep(delay)
+        token = chart_versions.fetch_token(repo)
+        present = chart_versions.probe_manifest_digest(repo, tag, token)
+        if present is not None:
+            if present == expected:
+                print(f"chart_ci: {repo}:{tag} already carries the expected "
+                      f"manifest digest {present}; push complete",
+                      file=sys.stderr)
+                return
+            if expected is None:
+                _stop(f"{repo}:{tag} already exists with digest {present} and "
+                      f"no attempt of this archive has recorded a digest; "
+                      f"refusing to overwrite")
+            _stop(f"{repo}:{tag} holds foreign content ({present}, expected "
+                  f"{expected}); refusing to overwrite")
+        code, output = _run_helm_captured(["push", archive, destination])
+        if code == 0:
+            digests = _push_digests(output)
+            if len(digests) != 1:
+                _stop(f"helm push reported success without exactly one "
+                      f"manifest digest; refusing to continue without "
+                      f"verified artifact identity")
+            digest = digests.pop()
+            if expected is not None and digest != expected:
+                _stop(f"helm push reported digest {digest} but the failed "
+                      f"attempts of this archive recorded {expected}")
+            _verify_push(repo, tag, digest)
+            return
+        failed = _tag_not_found_digest(output)
+        if failed is None:
+            _stop(f"helm push failed with an error outside the bounded "
+                  f"Tag-not-found recovery class (attempt {attempt}/"
+                  f"{PUSH_ATTEMPTS}); helm output above")
+        if expected is not None and failed != expected:
+            _stop(f"helm push failed for manifest {failed} but earlier "
+                  f"attempts of this archive recorded {expected}")
+        expected = failed
+        print(f"chart_ci: helm push read back {failed} not found for "
+              f"{repo}:{tag} (attempt {attempt}/{PUSH_ATTEMPTS})",
+              file=sys.stderr)
+    _stop(f"{repo}:{tag} still reported the Tag-not-found read-back error "
+          f"after {PUSH_ATTEMPTS} attempts with the same archive")
+
+
+def _verify_push(repo, tag, digest):
+    """Verify a successfully pushed tag reads back as ``digest``.
+
+    An absent tag may be registry visibility lag, so reads retry up to
+    VERIFY_READS with a fixed delay; a foreign digest or any auth/transport
+    failure stops immediately. Exhausted reads stop loudly: helm already
+    reported success, so verification never pushes again.
+    """
+    for read in range(1, VERIFY_READS + 1):
+        if read > 1:
+            time.sleep(VERIFY_READ_DELAY_SECONDS)
+        token = chart_versions.fetch_token(repo)
+        present = chart_versions.probe_manifest_digest(repo, tag, token)
+        if present == digest:
+            print(f"chart_ci: verified {repo}:{tag} reads back {digest}",
+                  file=sys.stderr)
+            return
+        if present is None:
+            print(f"chart_ci: {repo}:{tag} not readable yet (read {read}/"
+                  f"{VERIFY_READS})", file=sys.stderr)
+            continue
+        _stop(f"{repo}:{tag} reads back foreign content ({present}, pushed "
+              f"{digest})")
+    _stop(f"{repo}:{tag} did not read back {digest} after {VERIFY_READS} "
+          f"reads; no further push is made after helm's success")
+
+
+def _run_helm_captured(args):
+    """Run helm capturing both output streams; returns (returncode, output).
+
+    The combined output is replayed to this process's stderr so the CI log
+    keeps helm's full transcript; the push retry matches error and digest
+    lines that helm may write on either stream.
+    """
+    result = subprocess.run(["helm", *args], stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT)
+    output = result.stdout.decode(errors="replace")
+    sys.stderr.write(output)
+    return result.returncode, output
+
+
+def _tag_not_found_digest(output):
+    """The digest from the exact helm Tag-not-found error line, else None."""
+    for line in output.splitlines():
+        match = _TAG_NOT_FOUND_RE.fullmatch(line)
+        if match:
+            return match.group(1)
+    return None
+
+
+def _push_digests(output):
+    """The distinct sha256 digests on the push output's ``Digest:`` lines."""
+    digests = set()
+    for line in output.splitlines():
+        match = _PUSH_DIGEST_RE.fullmatch(line)
+        if match:
+            digests.add(match.group(1))
+    return digests
+
+
+def _stop(message):
+    """Report a fatal error and exit 1."""
+    print(f"chart_ci: ERROR: {message}", file=sys.stderr)
+    raise SystemExit(1)
+
+
 _LIBRARY_DEFINE_RE = re.compile(r'\{\{-?\s*define\s+"([^"]+)"\s*-?\}\}')
 
 
@@ -312,22 +460,31 @@ def _empty_repo_config():
 
 def main(argv):
     """CLI entrypoint; returns a process exit code."""
-    if len(argv) != 3 or argv[1] not in ("prepare-local", "lint-local",
-                                         "build-registry", "lint"):
-        print(f"usage: {os.path.basename(argv[0])} "
-              f"{{prepare-local|lint-local|build-registry|lint}} <chart-dir>",
-              file=sys.stderr)
-        return 2
-    mode, chart_dir = argv[1], argv[2]
-    if mode == "prepare-local":
-        print(prepare_local(chart_dir))
-    elif mode == "lint-local":
-        lint_local(chart_dir)
-    elif mode == "build-registry":
-        build_registry(chart_dir)
-    else:
-        lint(chart_dir)
-    return 0
+    if len(argv) == 3 and argv[1] in ("prepare-local", "lint-local",
+                                      "build-registry", "lint"):
+        mode, chart_dir = argv[1], argv[2]
+        if mode == "prepare-local":
+            print(prepare_local(chart_dir))
+        elif mode == "lint-local":
+            lint_local(chart_dir)
+        elif mode == "build-registry":
+            build_registry(chart_dir)
+        else:
+            lint(chart_dir)
+        return 0
+    if len(argv) == 6 and argv[1] == "push-registry":
+        try:
+            push_registry(argv[2], argv[3], argv[4], argv[5])
+        except (chart_versions.RegistryError,
+                chart_versions.PackageDenied) as exc:
+            # Probe failures carry no credentials; report them as a clean
+            # fatal error instead of a traceback.
+            print(f"chart_ci: ERROR: registry probe failed: {exc}",
+                  file=sys.stderr)
+            return 1
+        return 0
+    print(USAGE.format(prog=os.path.basename(argv[0])), file=sys.stderr)
+    return 2
 
 
 if __name__ == "__main__":
