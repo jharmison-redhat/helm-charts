@@ -11,10 +11,10 @@ safe-YAML metadata validation); `.github/workflows/requirements.txt` pins PyYAML
 `.github/workflows/test_chart_helpers.py` (workflow helpers) and every `tests/charts/test_*.py` (chart render tests,
 discovered from `tests/charts`, sharing the fixtures in `tests/charts/support.py`). The openshift-ai tests additionally
 share a chart-local harness module, `tests/charts/oa_support.py`, which unittest discovery skips by its non-`test_`
-name. `lint-chart.yml` runs on pull requests touching the charts and examples it validates (`charts/**`,
-`examples/**`) plus the helpers, test suites (`tests/charts/**`), and requirements it runs, plus manual dispatch,
-and lints every chart and the umbrella against locally resolved sub-charts; `publish-chart.yml` remains push-to-main
-and publishes only charts whose `version:` has no registry tag yet.
+name. `lint-chart.yml` runs on pull requests touching the charts and examples it validates (`charts/**`, `examples/**`)
+plus the helpers, test suites (`tests/charts/**`), and requirements it runs, plus manual dispatch, and lints every chart
+and the umbrella against locally resolved sub-charts; `publish-chart.yml` remains push-to-main and publishes only charts
+whose `version:` has no registry tag yet.
 
 ## Porting discipline
 
@@ -46,8 +46,8 @@ Source parity is not a goal — the contract is correct behavior under normal He
   certs): scripts in `files/` delivered via ConfigMap, the `common` library chart's conditional-write engine delivered
   into consumers' script ConfigMaps by the `common.hook-preamble` named-template include, dual jq/python3 fail-closed,
   read-modify-write carrying `metadata.resourceVersion` with a bounded 409 retry, foreign-value STOP, by-value
-  idempotence, and resourceName-scoped RBAC. `create` is the one grant RBAC cannot scope by
-  name — when it is unavoidable, call it out in the README.
+  idempotence, and resourceName-scoped RBAC. `create` is the one grant RBAC cannot scope by name — when it is
+  unavoidable, call it out in the README.
 - Singletons created by user or platform action may already exist with foreign configuration (e.g.
   `ClusterAutoscaler/default`) and are never release manifests when they may pre-exist: a conditional-write hook creates
   them when absent (recording that it did) and stops loudly on foreign values when present; the pre-delete walk-back
@@ -76,7 +76,10 @@ Source parity is not a goal — the contract is correct behavior under normal He
   command, and states the mechanics that force the choice: objects that only function in a specific namespace (operator
   watch scopes, secrets referenced by name, operator-watched custom resources), hook Jobs that run in the release
   namespace, and the uninstall contract for the namespace (chart-created namespaces are never release-owned; uninstall
-  never removes them).
+  never removes them). Exception — single-purpose namespaces: a chart may render a Namespace it exclusively owns as a
+  release manifest behind an opt-in flag (e.g. postgres-cluster's `createNamespace`), where the uninstall cascade
+  removes only the chart's own resources; the flag must require an explicit namespace and must never target the shared
+  release namespace.
 - Hook Jobs run with the charts' shared tools image under a guard-without-pin securityContext (container-level
   `runAsNonRoot`, no privilege escalation, ALL capabilities dropped, RuntimeDefault seccomp): restricted SCCs assign the
   namespace's range UID to UID-less pods, so hardened namespaces work. The `default` namespace is excluded — charts
@@ -106,10 +109,33 @@ Source parity is not a goal — the contract is correct behavior under normal He
   library chart by named-template include. Shared hook-script payloads and shared template helpers land in `common` by
   dependency pin bump, never as new per-chart copies; the admission boundary is the library template itself, not script
   payloads — shared non-script partials are admitted as well (a shared naming template, if one lands, is the canonical
-  case). A
-  ConfigMap that globs (e.g. openshift-ai's maas-db `files/*` glob) must not be able to absorb sibling families'
-  scripts — the no-root-level-script-leakage invariant is guarded by a unit test
-  (`test_maas_db_glob_cannot_absorb_tenant_script`).
+  case). A ConfigMap that globs (e.g. kuadrant's `files/*` glob) must not be able to absorb sibling families' scripts —
+  the no-root-level-script-leakage invariant is guarded by a unit test
+  (`test_configmap_cannot_absorb_sibling_scripts`).
+
+## Chart independence and the umbrella example
+
+Charts in `charts/` are independently useful, and the umbrella example is where their integration is showcased — the two
+roles must not blur.
+
+- A chart must deploy standalone and never require a sibling chart to be present or reconciled at install time.
+  Integration between charts happens through deploy-time references, never chart-level dependencies: `maas-models`
+  targets the `MaaSModelRef` objects `llmisvc` renders by name and namespace; `llmisvc` resolves the router-route preset
+  `maas-models` renders through `baseRefs`. Either chart may install first; controllers retry until referenced objects
+  exist. That mutual wait is workflow behavior, documented in the example — not coupling, and not a circular dependency.
+- `examples/maas-umbrella/` documents the proven workflow (end-to-end RHOAI 3.5 MaaS): install order, inter-chart
+  references, and staged values for what was validated. The example serves the goal of proving the integration; the
+  charts serve more than the goal. Starting from the example and customizing it (dropping charts, re-pointing
+  references, restaging values) is the intended use and implies nothing about the charts.
+- Do not encode workflow ordering as chart-level `dependencies:` entries or install-time requirements; the example
+  README is where order, prerequisites, and wait-for behavior are documented. Chart-level `dependencies:` remain for
+  real library relationships (`common`) under the intra-repo dependency-ordering rules; this governs the charts in
+  `charts/` — the example's dependency list is composition, how the proven workflow assembles the published charts, not
+  a workflow-ordering mechanism.
+- Chart values keep standalone use first-class: MaaS wiring in `llmisvc` is opt-in per model (`routing: maas`,
+  `maasModelRef: true`), never assumed by defaults.
+- Staged values files in the example tree are records of what the proven workflow validated — proof artifacts, not
+  contract surface the charts must satisfy.
 
 ## Testing
 
@@ -119,8 +145,8 @@ the marginal value of asserting more template surface offline is very low. It ex
 
 1. Catch behavioral regressions in what a chart renders: an object missing, wrong, or misplaced; a value that stopped
    having an effect; wrong namespace; a broken gate.
-2. Catch template failures `helm lint` cannot see — also covered repo-wide by the CI strict-render gate
-   (`chart_ci.py`), which handles parse-level breakage wholesale.
+2. Catch template failures `helm lint` cannot see — also covered repo-wide by the CI strict-render gate (`chart_ci.py`),
+   which handles parse-level breakage wholesale.
 3. Enforce the repo's structural invariants: platform-objects-never-render-as-release-manifests, the ConfigMap-glob
    no-leakage rule, guard-without-pin securityContext on hook Jobs, and the `common` library invariants (dependency
    pin-sync, no stray payload copies, payload guard).
@@ -134,8 +160,8 @@ Non-goals — a test exhibiting one of these is a reason to delete it, not to ke
 - Walking every conditional branch or values combination: no render matrices; one representative case per behavior,
   default values where possible.
 - Pinning exact validation-message text: a failing render asserts that failure occurred, not the wording.
-- Behavioral simulation of cluster state (fake-API state machines, timeout-loop simulations with canned responses):
-  the class is brittle, slow (process-spawn multiplication), and cannot prove what a live deploy proves.
+- Behavioral simulation of cluster state (fake-API state machines, timeout-loop simulations with canned responses): the
+  class is brittle, slow (process-spawn multiplication), and cannot prove what a live deploy proves.
 - Coverage targets. When in doubt, delete the test.
 
 Per-chart budget: roughly one default render asserting the core object inventory (kinds/names, coarse — not
@@ -163,8 +189,8 @@ Rules for keeping the suite honest:
 
 Vendored `charts/<name>/charts/*.tgz` and `Chart.lock` are **gitignored**. Any chart with a `dependencies:` block
 requires `helm dependency build` before `helm lint`, `helm template`, or `helm package`. The seven charts that consume
-`common` (all of them hook-carrying) pin it from OCI, so they all require that build before local `helm template`/`helm
-package` — registry login per the verification-commands section applies to every one of them.
+`common` (all of them hook-carrying) pin it from OCI, so they all require that build before local
+`helm template`/`helm package` — registry login per the verification-commands section applies to every one of them.
 
 CRITICAL: verify `helm package` from a CLEAN checkout — never just the working tree. Simulate with
 `git archive HEAD charts/<name> | tar -x` into a temp dir, then package there. Gitignored vendored deps in the working
