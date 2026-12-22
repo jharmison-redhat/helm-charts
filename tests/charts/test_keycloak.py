@@ -6,7 +6,7 @@ Service is never a release manifest; the conditional-write hook Jobs render
 with guard-without-pin pods and resourceName-scoped RBAC), the standard
 client-scope set with its Keycloak 26.2 mapper shapes and the matched-
 client union attachment, and the hook-script smoke set (one happy-path run
-per script plus the chart's fail-closed no-tool check).
+per script plus the chart's missing-jq check).
 
 Render tests run the rendered chart through ``helm template`` against a
 local stub of the postgres-cluster dependency and the real ``common``
@@ -474,7 +474,7 @@ class FakeOcScriptFixture(ChartFixture, support.FakeOcScriptFixture):
 
 class ServingCertScriptTests(FakeOcScriptFixture):
     """Smoke set for the rendered serving-cert hook scripts: one happy-path
-    run per script plus the chart's fail-closed no-tool check."""
+    run per script plus the chart's missing-jq check."""
 
     def test_set_success_on_absent_annotation(self):
         result = self.run_script("serving-cert-set.sh", self.service_doc())
@@ -515,15 +515,14 @@ class ServingCertScriptTests(FakeOcScriptFixture):
                                          "keycloak/proof": None}},
         })
 
-    def test_missing_json_tool_fails_before_any_cluster_call(self):
-        # The chart's fail-closed no-tool check.
+    def test_missing_jq_fails_before_any_write(self):
+        # The chart's missing-jq check: the jq patch computation follows the
+        # bounded Service wait, and the failure must surface before any
+        # patch.
         result = self.run_script("serving-cert-set.sh", self.service_doc(),
-                                 include_python=False)
+                                 include_jq=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.patches(), [])
-        self.assertFalse(
-            os.path.exists(os.path.join(self.work, "commands.log")),
-            "oc must not be invoked when no JSON tool is available")
 
 
 if __name__ == "__main__":

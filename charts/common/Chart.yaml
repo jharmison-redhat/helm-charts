@@ -5,7 +5,7 @@ description: >
   A library chart carrying the collection's shared hook-surface templates
   used by the hook-carrying charts
 type: library
-version: 0.1.0
-appVersion: 0.1.0
+version: 0.2.0
+appVersion: 0.2.0
 annotations:
   license: ISC

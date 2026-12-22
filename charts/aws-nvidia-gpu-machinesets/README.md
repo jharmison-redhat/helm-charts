@@ -149,7 +149,7 @@ Values
 Real defaults live in `values.yaml`. Notable keys beyond the required ones:
 
 - `global.toolsImage` — image for the ClusterAutoscaler hook Job containers (the chart-local registry name keeps
-  installs working on disconnected clusters that mirror `openshift/tools`)
+  installs working on disconnected clusters that mirror `openshift/tools`; the image must carry `oc` and `jq`)
 - `instanceType` — the GPU EC2 instance type (default: `g6e.2xlarge`)
 - `desiredReplicas` — GPU nodes launched in the chosen zone when autoscaling is disabled (default: `1`)
 - `baseName` — middle segment of the MachineSet names (default: `gpu-worker`)

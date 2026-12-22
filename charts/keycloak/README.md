@@ -16,9 +16,9 @@ works, and `helm install <name> charts/keycloak -n keycloak` remains the natural
 existence through the operator install (the `install-operators` chart ensures it).
 
 The chart declares OCI dependencies on published charts of this repository
-(`oci://ghcr.io/jharmison-redhat/helm-charts`): the `common` library chart (pinned `>=0.1.0 <0.2.0`), which supplies the
+(`oci://ghcr.io/jharmison-redhat/helm-charts`): the `common` library chart (pinned `>=0.2.0 <0.3.0`), which supplies the
 shared hook-script preamble payload for the serving-certificate hook surface (see below), and the `postgres-cluster`
-chart, pinned `>=0.1.0 <0.2.0`, aliased to `postgres` (which moves the values key — see below) and condition-gated. Run
+chart, pinned `>=0.1.0 <0.3.0`, aliased to `postgres` (which moves the values key — see below) and condition-gated. Run
 `helm dependency build` before installing, or set `postgres.enabled: false` and supply external `db:` overrides.
 
 This chart is designed to be consumed alongside the `keycloak-auth` chart (which configures OpenShift authentication
@@ -90,8 +90,8 @@ Real defaults live in `values.yaml` and are overridable by the consumer. Notable
 
 - `global.wildcardDomain` — wildcard domain under which Keycloak is exposed (`<name>.<wildcardDomain>`; default:
   `apps.cluster.example.com`)
-- `global.toolsImage` — image for the serving-cert hook Jobs (the shared tools image; must carry the `oc` CLI; default:
-  the in-cluster OpenShift registry's `openshift/tools:latest`)
+- `global.toolsImage` — image for the serving-cert hook Jobs (the shared tools image; must carry the `oc` CLI and `jq`;
+  default: the in-cluster OpenShift registry's `openshift/tools:latest`)
 - `global.oidc` — single-source OIDC settings shared with the `keycloak-auth` chart through global propagation; `realm`
   must match a `realms` map key and `clientId` must match a client name within it (defaults: `sso`, `ocp-idp`, empty
   secret). Setting `realm` to a name with no matching `realms` entry makes the issuer point at a realm that was never

@@ -162,12 +162,14 @@ Supply the mode-specific values with `-f` — one of the example files above (st
 render fails with a mode-naming diagnostic when the values combination is incoherent. The release namespace is free —
 every namespaced object this chart renders pins `namespace: openshift-storage` outright (the StorageCluster is the
 namespaced anchor that must live there, and the hook Jobs, their ConfigMaps, and their ServiceAccounts pin it too; the
-ClusterRole/ClusterRoleBindings are cluster-scoped and carry no namespace), so any release
-namespace works. `openshift-storage` itself is a natural choice and pre-exists through the operator install. The hook
-Jobs run as non-root — the platform's restricted SCCs assign the namespace's range UID to the UID-less hook pods, which
-carry a restricted-compatible securityContext — so hardened namespaces work. The chart cannot be installed into the
-`default` namespace: that namespace's configuration assigns no SCC, so the UID-less non-root proof falls through to the
-stock image's root user and the hook pods are rejected.
+ClusterRole/ClusterRoleBindings are cluster-scoped and carry no namespace), so any release namespace works.
+`openshift-storage` itself is a natural choice and pre-exists through the operator install. The hook Jobs run as
+non-root — the platform's restricted SCCs assign the namespace's range UID to the UID-less hook pods, which carry a
+restricted-compatible securityContext — so hardened namespaces work. The hook Jobs run the cluster-local tools image
+hardcoded in this chart (`image-registry.openshift-image-registry.svc:5000/openshift/tools:latest` — this chart offers
+no override for it), which must carry `bash`, `oc`, and `jq`. The chart cannot be installed into the `default`
+namespace: that namespace's configuration assigns no SCC, so the UID-less non-root proof falls through to the stock
+image's root user and the hook pods are rejected.
 
 Upgrading from 0.1.x
 --------------------

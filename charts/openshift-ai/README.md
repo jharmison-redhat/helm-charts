@@ -98,8 +98,8 @@ The chart performs the following:
   (gated by non-null `replicas.<component>` counts) through a conditional-write hook pair plus a durability layer — see
   the "Replica management" section below; the Deployments themselves are never chart-owned
 
-Every Job running on the configured cluster-local `openshift/tools:latest` image (`global.toolsImage` — the maas-db
-wiring and EvalHub credential Jobs) requires Bash plus OpenShift `oc` and the standard utilities the scripts use
+Every hook Job (and the replicas drift-correction CronJob) runs on the configured cluster-local `openshift/tools:latest`
+image (`global.toolsImage`), which must carry Bash, `jq`, OpenShift `oc`, and the standard utilities the scripts use
 (`base64`, `date`, `sleep`, `mktemp`). The EvalHub credential Job additionally requires `oc set data --from-file`; the
 maas-db wiring Job requires `oc` with create and patch support against secrets (`oc create -f`, `oc patch --patch`).
 

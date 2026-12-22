@@ -1,9 +1,9 @@
 """Render contract and smoke set for the openshift-ai DataScienceCluster
 readiness-wait hook surface (dsc-wait): the RBAC and the Job's env derive
 from the chart's own rendered DataScienceCluster identity, the rendered
-script's happy path (a Ready DSC) exits 0 after a single read against a
-fake oc on a jq-equipped restricted PATH, and the chart's fail-closed
-no-tool check. The state-machine behavior (retry cadence, the timeout
+script's happy path (a Ready DSC) exits 0 after a single read against
+a fake oc on the jq-only restricted PATH, and the chart's fail-closed
+no-oc check. The state-machine behavior (retry cadence, the timeout
 snapshot dump) is proven by live-cluster validation, not fixtures."""
 
 import json
@@ -38,7 +38,7 @@ class _DscWaitFixture(ChartFixture, support.FakeOcScriptFixture):
     the fake oc, running the entry script with the rendered Job env."""
 
     work_prefix = "oa-dscwait-"
-    bin_tools = ["mktemp", "grep", "sleep", "rm", "cat", "date", "jq"]
+    bin_tools = ["mktemp", "grep", "sleep", "rm", "cat", "date"]
     fake_oc_script = FAKE_OC_DSC
 
     def setUp(self):
@@ -91,7 +91,7 @@ class _DscWaitFixture(ChartFixture, support.FakeOcScriptFixture):
 
 class DscWaitScriptTests(_DscWaitFixture):
     """The dsc-wait surface against a fake oc: one happy-path smoke (the
-    jq tool path) plus the chart's fail-closed no-tool check."""
+    jq tool path) plus the chart's fail-closed no-oc check."""
 
     def ready_dsc(self):
         return {
@@ -145,7 +145,7 @@ class DscWaitScriptTests(_DscWaitFixture):
         self.assertNotIn(" patch ", " ".join(self.log_lines()))
 
     def test_no_oc_fails_closed(self):
-        # The chart's fail-closed no-tool check: with no oc on PATH the wait
+        # The chart's fail-closed no-oc check: with no oc on PATH the wait
         # script exits before any wait or API call.
         script, env = self.stage_script(self.family())
         result = self.run_script(env, include_oc=False)

@@ -44,10 +44,10 @@ Source parity is not a goal — the contract is correct behavior under normal He
 - Mutate platform-owned objects only through conditional-write hook Jobs following the established pattern (reference
   implementations: `charts/keycloak-auth` OAuth IdP + logout-redirect, `charts/cert-manager` cluster trust + serving
   certs): scripts in `files/` delivered via ConfigMap, the `common` library chart's conditional-write engine delivered
-  into consumers' script ConfigMaps by the `common.hook-preamble` named-template include, dual jq/python3 fail-closed,
-  read-modify-write carrying `metadata.resourceVersion` with a bounded 409 retry, foreign-value STOP, by-value
-  idempotence, and resourceName-scoped RBAC. `create` is the one grant RBAC cannot scope by name — when it is
-  unavoidable, call it out in the README.
+  into consumers' script ConfigMaps by the `common.hook-preamble` named-template include, jq as the hooks' only JSON
+  tool (missing jq fails on use), read-modify-write carrying `metadata.resourceVersion` with a bounded 409 retry,
+  foreign-value STOP, by-value idempotence, and resourceName-scoped RBAC. `create` is the one grant RBAC cannot scope by
+  name — when it is unavoidable, call it out in the README.
 - Singletons created by user or platform action may already exist with foreign configuration (e.g.
   `ClusterAutoscaler/default`) and are never release manifests when they may pre-exist: a conditional-write hook creates
   them when absent (recording that it did) and stops loudly on foreign values when present; the pre-delete walk-back
@@ -157,8 +157,8 @@ the marginal value of asserting more template surface offline is very low. It ex
 3. Enforce the repo's structural invariants: platform-objects-never-render-as-release-manifests, the ConfigMap-glob
    no-leakage rule, guard-without-pin securityContext on hook Jobs, and the `common` library invariants (dependency
    pin-sync, no stray payload copies, payload guard).
-4. The per-hook-script smoke set: ONE happy-path run per hook script (python3-only tool path) plus ONE fail-closed
-   no-tool check per chart — not per script.
+4. The per-hook-script smoke set: ONE happy-path run per hook script (jq-only tool path) plus ONE missing-jq check
+   per chart — not per script.
 
 Non-goals — a test exhibiting one of these is a reason to delete it, not to keep it:
 

@@ -31,7 +31,6 @@ export SERVING_CERT_ANNOTATION PROOF_ANNOTATION PROOF_PAYLOAD \
   SERVING_CERT_SECRET_NAME
 
 require_oc "cannot configure the Keycloak service serving certificate"
-select_json_tool "cannot manipulate the Service annotations"
 
 workdir=$(mktemp -d) || exit 1
 trap 'rm -rf "$workdir"' EXIT
@@ -73,62 +72,27 @@ wait_for_service() {
 # the annotation plus the proof annotation once the field is verified
 # absent.
 compute_set_patch() {
-  case "$JSON_TOOL" in
-    jq)
-      jq -c --arg cert_ann "$SERVING_CERT_ANNOTATION" \
-            --arg proof_ann "$PROOF_ANNOTATION" \
-            --arg secret "$SERVING_CERT_SECRET_NAME" \
-            --argjson proof "$PROOF_PAYLOAD" '
-        . as $doc
-        | (($doc.metadata.annotations // {})) as $annotations
-        | ($annotations[$cert_ann] // "") as $current
-        | if $current == $secret then empty
-          elif $current != "" then
-            ("the " + $cert_ann + " annotation on Service/"
-             + $ENV.SERVICE_NAME + " is set to a foreign value [" + $current
-             + "] that this release did not set; refusing to overwrite it"
-             + " — remove the annotation manually (or set it to this release"
-             + " secret name " + $secret + ") and re-run")
-            | halt_error(4)
-          else
-            {metadata: {resourceVersion: $doc.metadata.resourceVersion,
-                        annotations:
-                          {($cert_ann): $secret,
-                           ($proof_ann): ($proof | tojson)}}}
-          end' "$1"
-      ;;
-    python3)
-      python3 - "$1" <<'PYEOF'
-import json, os, sys
-
-with open(sys.argv[1]) as f:
-    doc = json.load(f)
-annotations = doc.get("metadata", {}).get("annotations") or {}
-current = annotations.get(os.environ["SERVING_CERT_ANNOTATION"]) or ""
-secret = os.environ["SERVING_CERT_SECRET_NAME"]
-if current == secret:
-    raise SystemExit(0)
-if current:
-    sys.stderr.write(
-        "the " + os.environ["SERVING_CERT_ANNOTATION"]
-        + " annotation on Service/" + os.environ["SERVICE_NAME"]
-        + " is set to a foreign value '" + current
-        + "' that this release did not set; refusing to overwrite it"
-        + " — remove the annotation manually (or set it to this release's"
-        + " secret name " + secret + ") and re-run\n")
-    sys.exit(4)
-print(json.dumps({
-    "metadata": {
-        "resourceVersion": doc["metadata"]["resourceVersion"],
-        "annotations": {
-            os.environ["SERVING_CERT_ANNOTATION"]: secret,
-            os.environ["PROOF_ANNOTATION"]: os.environ["PROOF_PAYLOAD"],
-        },
-    },
-}))
-PYEOF
-      ;;
-  esac
+  jq -c --arg cert_ann "$SERVING_CERT_ANNOTATION" \
+        --arg proof_ann "$PROOF_ANNOTATION" \
+        --arg secret "$SERVING_CERT_SECRET_NAME" \
+        --argjson proof "$PROOF_PAYLOAD" '
+    . as $doc
+    | (($doc.metadata.annotations // {})) as $annotations
+    | ($annotations[$cert_ann] // "") as $current
+    | if $current == $secret then empty
+      elif $current != "" then
+        ("the " + $cert_ann + " annotation on Service/"
+         + $ENV.SERVICE_NAME + " is set to a foreign value [" + $current
+         + "] that this release did not set; refusing to overwrite it"
+         + " — remove the annotation manually (or set it to this release"
+         + " secret name " + $secret + ") and re-run")
+        | halt_error(4)
+      else
+        {metadata: {resourceVersion: $doc.metadata.resourceVersion,
+                    annotations:
+                      {($cert_ann): $secret,
+                       ($proof_ann): ($proof | tojson)}}}
+      end' "$1"
 }
 
 wait_for_service

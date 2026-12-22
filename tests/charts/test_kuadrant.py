@@ -7,8 +7,8 @@ true (the default); the authorino-patch hook pair renders when the Authorino
 custom resource does (``kuadrant.create`` and ``authorino.overwrite``).
 
 Per the repo's unit-test policy the script-execution layer is a minimal
-smoke set: one happy-path run per hook script plus the chart's fail-closed
-no-tool check, against a fake ``oc`` on a restricted PATH — state-machine
+smoke set: one happy-path run per hook script plus the chart's missing-jq
+check, against a fake ``oc`` on a restricted PATH — state-machine
 behavior is proven by live deploys, not fixture simulation.
 """
 
@@ -205,7 +205,7 @@ class RestartScriptSmokeTests(ChartFixture, support.FakeOcScriptFixture):
     def run_script(self, installed_csv="rhcl-operator.v1.2.3",
                    csv_phase="Succeeded", env_extra=None):
         env = {
-            "PATH": self.build_bin_dir(include_python=False),
+            "PATH": self.build_bin_dir(include_jq=False),
             "HOME": self.work,
             "TMPDIR": self.work,
             "OC_LOG": os.path.join(self.work, "commands.log"),
@@ -242,9 +242,9 @@ class RestartScriptSmokeTests(ChartFixture, support.FakeOcScriptFixture):
             "--timeout=300s", log)
 
     def test_no_oc_fails_closed(self):
-        # The chart's fail-closed no-tool check.
+        # The chart's fail-closed no-oc check.
         self.stage_rendered_script()
-        bin_dir = self.build_bin_dir(include_python=False, include_oc=False)
+        bin_dir = self.build_bin_dir(include_jq=False, include_oc=False)
         env = {
             "PATH": bin_dir,
             "HOME": self.work,
@@ -297,12 +297,9 @@ FOREIGN_CONTAINER = {"name": "sidecar", "image": "example.invalid/sidecar"}
 
 class PatchScriptSmokeTests(ChartFixture, support.FakeOcScriptFixture):
     """Executes the rendered authorino-patch scripts against a fake oc on
-    the python3-only tool path (the shared preamble's dual jq/python3
-    selection and the bounded wait are exercised; retry and conflict
-    state-machine behavior is proven by live deploys, not here). The jq
-    engines mirror the python3 engines' guards line for line — dual-tool
-    parity is read-verified, not smoke-covered, per the repo's smoke
-    budget."""
+    the jq-only tool path (the shared preamble's conditional-write engine
+    and the bounded wait are exercised; retry and conflict state-machine
+    behavior is proven by live deploys, not here)."""
 
     work_prefix = "kuadrant-patch-smoke-"
     # date: the shared wait-for helper budgets its deadline in epoch seconds
@@ -331,8 +328,8 @@ class PatchScriptSmokeTests(ChartFixture, support.FakeOcScriptFixture):
             "spec": {"template": {"spec": {"containers": containers}}},
         }
 
-    def run_script(self, script_name, doc, env_extra=None):
-        bin_dir = self.build_bin_dir(include_python=True)
+    def run_script(self, script_name, doc, env_extra=None, include_jq=True):
+        bin_dir = self.build_bin_dir(include_jq=include_jq)
         self.stage_scripts()
         with open(os.path.join(self.work, "authorino.json"), "w") as f:
             json.dump(self.config, f)
@@ -432,6 +429,17 @@ class PatchScriptSmokeTests(ChartFixture, support.FakeOcScriptFixture):
         self.assertEqual(patch["metadata"]["annotations"],
                          {PROOF_ANNOTATION: None})
         self.assertNotIn("spec", patch)
+
+    def test_missing_jq_fails_before_any_write(self):
+        # The chart's missing-jq check: the jq patch computation follows the
+        # bounded Deployment wait, and the failure must surface before any
+        # patch.
+        doc = self.deployment_doc(
+            [{"name": "authorino", "resources": {}}, FOREIGN_CONTAINER])
+        result = self.run_script("authorino-patch-set.sh", doc,
+                                 include_jq=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.patches(), [])
 
 
 if __name__ == "__main__":

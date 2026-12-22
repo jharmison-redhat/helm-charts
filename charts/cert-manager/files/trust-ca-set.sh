@@ -16,8 +16,7 @@
 # that wrote it, and a recorded block that is no longer current is pruned,
 # so the hook maintains exactly one of its own entries and repeated CA
 # replacements do not accumulate. Payloads are stored rather than hashes
-# because jq has no hash function and the mechanics must run under either
-# tool.
+# because jq has no hash function.
 #
 # Every write is a conditional read-modify-write carrying the live
 # metadata.resourceVersion: a stale version is rejected with HTTP 409 and
@@ -45,7 +44,6 @@ export BUNDLE_NAME BUNDLE_NAMESPACE BUNDLE_KEY SECRET_KEY \
   OWNERSHIP_ANNOTATION HISTORY_ANNOTATION
 
 require_oc "cannot propagate the CA into cluster trust"
-select_json_tool "cannot manipulate the cluster trust bundle"
 
 TRUST_CA_TIMEOUT="${TRUST_CA_TIMEOUT:-120}"
 # In-script wait poll interval; the Helm Job leaves this at the default
@@ -80,33 +78,12 @@ wait_for_secret() {
 # exactly one PEM block byte-equal to the current certificate in $2 (prior
 # output of this hook), otherwise prints nothing.
 bundle_is_adoptable() {
-  case "$JSON_TOOL" in
-    jq)
-      jq -r --arg key "$BUNDLE_KEY" --arg cur "$2" \
-            "$TRUST_PEM_JQ_DEFS"'
-        (.data[$key] // "") as $raw
-        | if (($raw | pem_leftover) | test("^\\s*$"))
-            and (($raw | [pem_blocks[] | pem_term]) == [$cur])
-          then "adopt" else empty end' "$1"
-      ;;
-    python3)
-      python3 - "$1" <<'PYEOF'
-import json, os, sys
-
-exec(os.environ["TRUST_PEM_PY"])
-
-with open(sys.argv[1]) as f:
-    doc = json.load(f)
-raw = (doc.get("data") or {}).get(os.environ["BUNDLE_KEY"]) or ""
-try:
-    blocks = pem_parse(raw)
-except ValueError:
-    sys.exit(0)
-if blocks == [os.environ["CURRENT_BLOCK"]]:
-    print("adopt")
-PYEOF
-      ;;
-  esac
+  jq -r --arg key "$BUNDLE_KEY" --arg cur "$2" \
+        "$TRUST_PEM_JQ_DEFS"'
+    (.data[$key] // "") as $raw
+    | if (($raw | pem_leftover) | test("^\\s*$"))
+        and (($raw | [pem_blocks[] | pem_term]) == [$cur])
+      then "adopt" else empty end' "$1"
 }
 
 # Computes the bundle merge patch from the live bundle JSON in $1: the
@@ -117,78 +94,30 @@ PYEOF
 # reordered, and the current block is appended only when absent — an
 # already-present current block is never repositioned.
 compute_bundle_set() {
-  case "$JSON_TOOL" in
-    jq)
-      jq -c --arg key "$BUNDLE_KEY" --arg cur "$CURRENT_BLOCK" \
-            --arg hist_ann "$HISTORY_ANNOTATION" \
-            --arg obj "the user-ca-bundle ConfigMap content" \
-            --arg tail "fix the bundle manually and re-run this hook" \
-            --arg fatal_empty true \
-            "$TRUST_PEM_JQ_DEFS"'
-        . as $doc
-        | pem_guard($obj; $tail; $fatal_empty) as $have
-        | (try (($doc.metadata.annotations[$hist_ann] // "[]") | fromjson
-                | (if type == "array" then . else [] end)) catch []) as $hist_list
-        | [$have[]
-           | select((@base64) as $pb
-                    | ($pb == ($cur | @base64))
-                      or ($hist_list | index($pb) == null))] as $kept
-        | (if ($kept | index($cur)) == null then $kept + [$cur] else $kept end) as $want
-        | ([($cur | @base64)] | tojson) as $newhist
-        | if $have == $want
-             and (($doc.metadata.annotations[$hist_ann] // "") == $newhist)
-          then empty
-          else {metadata:
-                  {resourceVersion: $doc.metadata.resourceVersion,
-                   annotations: {($hist_ann): $newhist}},
-                data: {($key): ($want | join(""))}}
-          end' "$1"
-      ;;
-    python3)
-      python3 - "$1" <<'PYEOF'
-import base64, json, os, sys
-
-exec(os.environ["TRUST_PEM_PY"])
-
-with open(sys.argv[1]) as f:
-    doc = json.load(f)
-key = os.environ["BUNDLE_KEY"]
-cur = os.environ["CURRENT_BLOCK"]
-hist_ann = os.environ["HISTORY_ANNOTATION"]
-
-raw = (doc.get("data") or {}).get(key) or ""
-try:
-    blocks = pem_parse(raw)
-except ValueError as err:
-    pem_fail("the user-ca-bundle ConfigMap content",
-             "fix the bundle manually and re-run this hook", str(err))
-
-try:
-    hist_list = json.loads(
-        (doc.get("metadata", {}).get("annotations") or {}).get(hist_ann) or "[]")
-except (ValueError, TypeError):
-    hist_list = []
-if not isinstance(hist_list, list):
-    hist_list = []
-cur_b64 = base64.b64encode(cur.encode()).decode()
-
-def recorded(block):
-    return base64.b64encode(block.encode()).decode() in hist_list
-
-kept = [b for b in blocks if b == cur or not recorded(b)]
-want = kept if cur in kept else kept + [cur]
-newhist = json.dumps([cur_b64])
-anns = doc.get("metadata", {}).get("annotations") or {}
-if blocks == want and anns.get(hist_ann) == newhist:
-    sys.exit(0)
-print(json.dumps({
-    "metadata": {"resourceVersion": doc["metadata"]["resourceVersion"],
-                 "annotations": {hist_ann: newhist}},
-    "data": {key: "".join(want)},
-}))
-PYEOF
-      ;;
-  esac
+  jq -c --arg key "$BUNDLE_KEY" --arg cur "$CURRENT_BLOCK" \
+        --arg hist_ann "$HISTORY_ANNOTATION" \
+        --arg obj "the user-ca-bundle ConfigMap content" \
+        --arg tail "fix the bundle manually and re-run this hook" \
+        --arg fatal_empty true \
+        "$TRUST_PEM_JQ_DEFS"'
+    . as $doc
+    | pem_guard($obj; $tail; $fatal_empty) as $have
+    | (try (($doc.metadata.annotations[$hist_ann] // "[]") | fromjson
+            | (if type == "array" then . else [] end)) catch []) as $hist_list
+    | [$have[]
+       | select((@base64) as $pb
+                | ($pb == ($cur | @base64))
+                  or ($hist_list | index($pb) == null))] as $kept
+    | (if ($kept | index($cur)) == null then $kept + [$cur] else $kept end) as $want
+    | ([($cur | @base64)] | tojson) as $newhist
+    | if $have == $want
+         and (($doc.metadata.annotations[$hist_ann] // "") == $newhist)
+      then empty
+      else {metadata:
+              {resourceVersion: $doc.metadata.resourceVersion,
+               annotations: {($hist_ann): $newhist}},
+            data: {($key): ($want | join(""))}}
+      end' "$1"
 }
 
 # Computes the reference-ownership annotation patch from the live bundle
@@ -197,31 +126,11 @@ PYEOF
 # exactly this chart's current CA); emits nothing when the annotation is
 # already recorded.
 compute_bundle_adopt() {
-  case "$JSON_TOOL" in
-    jq)
-      jq -c --arg own_ann "$OWNERSHIP_ANNOTATION" '
-        if ((.metadata.annotations[$own_ann] // "") == "true") then empty
-        else {metadata: {resourceVersion: .metadata.resourceVersion,
-                         annotations: {($own_ann): "true"}}}
-        end' "$1"
-      ;;
-    python3)
-      python3 - "$1" <<'PYEOF'
-import json, os, sys
-
-with open(sys.argv[1]) as f:
-    doc = json.load(f)
-own_ann = os.environ["OWNERSHIP_ANNOTATION"]
-anns = doc.get("metadata", {}).get("annotations") or {}
-if anns.get(own_ann) == "true":
-    sys.exit(0)
-print(json.dumps({
-    "metadata": {"resourceVersion": doc["metadata"]["resourceVersion"],
-                 "annotations": {own_ann: "true"}},
-}))
-PYEOF
-      ;;
-  esac
+  jq -c --arg own_ann "$OWNERSHIP_ANNOTATION" '
+    if ((.metadata.annotations[$own_ann] // "") == "true") then empty
+    else {metadata: {resourceVersion: .metadata.resourceVersion,
+                     annotations: {($own_ann): "true"}}}
+    end' "$1"
 }
 
 # Computes the trustedCA reference patch from the live Proxy JSON in $1;
@@ -229,43 +138,17 @@ PYEOF
 # foreign between the initial read and this write stops the hook instead of
 # overwriting it.
 compute_proxy_ref() {
-  case "$JSON_TOOL" in
-    jq)
-      jq -c --arg name "$BUNDLE_NAME" '
-        (.spec.trustedCA.name // "") as $ref
-        | if $ref == $name then empty
-          elif $ref != "" then
-            ("the cluster Proxy references trust bundle " + $ref + " — "
-             + "refusing to overwrite a foreign reference; point spec.trustedCA "
-             + "at " + $name + " or unset it manually, then re-run this hook")
-            | halt_error(4)
-          else {metadata: {resourceVersion: .metadata.resourceVersion},
-                spec: {trustedCA: {name: $name}}}
-          end' "$1"
-      ;;
-    python3)
-      python3 - "$1" <<'PYEOF'
-import json, os, sys
-
-with open(sys.argv[1]) as f:
-    doc = json.load(f)
-name = os.environ["BUNDLE_NAME"]
-ref = (((doc.get("spec") or {}).get("trustedCA") or {}).get("name")) or ""
-if ref == name:
-    sys.exit(0)
-if ref:
-    sys.stderr.write(
-        "the cluster Proxy references trust bundle " + ref + " — refusing "
-        "to overwrite a foreign reference; point spec.trustedCA at " + name
-        + " or unset it manually, then re-run this hook\n")
-    sys.exit(4)
-print(json.dumps({
-    "metadata": {"resourceVersion": doc["metadata"]["resourceVersion"]},
-    "spec": {"trustedCA": {"name": name}},
-}))
-PYEOF
-      ;;
-  esac
+  jq -c --arg name "$BUNDLE_NAME" '
+    (.spec.trustedCA.name // "") as $ref
+    | if $ref == $name then empty
+      elif $ref != "" then
+        ("the cluster Proxy references trust bundle " + $ref + " — "
+         + "refusing to overwrite a foreign reference; point spec.trustedCA "
+         + "at " + $name + " or unset it manually, then re-run this hook")
+        | halt_error(4)
+      else {metadata: {resourceVersion: .metadata.resourceVersion},
+            spec: {trustedCA: {name: $name}}}
+      end' "$1"
 }
 
 # Prints the ConfigMap manifest that creates the trust bundle with the
@@ -274,33 +157,14 @@ PYEOF
 # succeeds, so a failed reference write never leaves an ownership record on
 # a reference this hook did not set.
 bundle_manifest() {
-  case "$JSON_TOOL" in
-    jq)
-      jq -n -c --arg name "$BUNDLE_NAME" --arg ns "$BUNDLE_NAMESPACE" \
-            --arg key "$BUNDLE_KEY" --arg content "$1" \
-            --arg hist_ann "$HISTORY_ANNOTATION" '
-        {apiVersion: "v1", kind: "ConfigMap",
-         metadata:
-           {name: $name, namespace: $ns,
-            annotations: {($hist_ann): ([$content | @base64] | tojson)}},
-         data: {($key): $content}}'
-      ;;
-    python3)
-      python3 - "$1" <<'PYEOF'
-import base64, json, os, sys
-
-content = sys.argv[1]
-print(json.dumps({
-    "apiVersion": "v1", "kind": "ConfigMap",
-    "metadata": {"name": os.environ["BUNDLE_NAME"],
-                 "namespace": os.environ["BUNDLE_NAMESPACE"],
-                 "annotations": {os.environ["HISTORY_ANNOTATION"]: json.dumps(
-                     [base64.b64encode(content.encode()).decode()])}},
-    "data": {os.environ["BUNDLE_KEY"]: content},
-}))
-PYEOF
-      ;;
-  esac
+  jq -n -c --arg name "$BUNDLE_NAME" --arg ns "$BUNDLE_NAMESPACE" \
+        --arg key "$BUNDLE_KEY" --arg content "$1" \
+        --arg hist_ann "$HISTORY_ANNOTATION" '
+    {apiVersion: "v1", kind: "ConfigMap",
+     metadata:
+       {name: $name, namespace: $ns,
+        annotations: {($hist_ann): ([$content | @base64] | tojson)}},
+     data: {($key): $content}}'
 }
 
 wait_for_secret

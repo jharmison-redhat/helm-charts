@@ -3,13 +3,13 @@ object inventory (CA family, trust surface with its resourceName-scoped
 RBAC, and the CertManager converge surface), the platform-objects-never-
 render contract, one representative render-failure trap, the managed
 serving-certificate surface, and the hook-script smoke set (one happy-path
-run per script plus the chart's fail-closed no-tool check).
+run per script plus the chart's missing-jq check).
 
 Render tests run the chart through ``helm template`` (cert-manager has no
 chart dependencies, so no stubs or registry access are needed). The smoke
 runs execute the rendered hook scripts against a fake ``oc`` on a
-python3-only restricted PATH built entirely from symlinks, so neither a
-real ``oc`` nor the test host's ambient tools can leak into the run.
+jq-only restricted PATH built entirely from symlinks, so neither a real
+``oc`` nor the test host's ambient tools can leak into the run.
 State-machine behavior (409 retries, foreign-value STOP, walk-back) is
 proven by live-cluster validation, not fixtures.
 """
@@ -357,7 +357,7 @@ class HookScriptTests(FakeOcScriptFixture):
         return path
 
     def run_script(self, script_name, object_doc, reference_file=None):
-        # Single tool path for the smoke set: python3-only restricted PATH.
+        # Single tool path for the smoke set: jq-only restricted PATH.
         bin_dir = self.build_bin_dir()
         self.stage_scripts()
         script_path = os.path.join(self.work, script_name)
@@ -494,9 +494,9 @@ class TrustFakeOcFixture(FakeOcScriptFixture):
 
     def run_script(self, script_name, secret_doc=None, proxy_doc=None,
                    bundle_doc=None, bundle_scenario="ok",
-                   include_python=True):
-        # Single tool path for the smoke set: python3-only restricted PATH.
-        bin_dir = self.build_bin_dir(include_python=include_python)
+                   include_jq=True):
+        # Single tool path for the smoke set: jq-only restricted PATH.
+        bin_dir = self.build_bin_dir(include_jq=include_jq)
         self.stage_scripts()
         docs_ = {"secret": secret_doc or self.secret_doc(),
                  "proxy": proxy_doc or self.proxy_doc(),
@@ -526,7 +526,7 @@ class TrustFakeOcFixture(FakeOcScriptFixture):
 class TrustSetScriptTests(TrustFakeOcFixture):
     """Happy-path smoke for trust-ca-set.sh (the hook creates the bundle
     when absent, sets the Proxy reference, and only then records reference
-    ownership) plus the chart's fail-closed no-tool check."""
+    ownership) plus the chart's missing-jq check."""
 
     def test_create_on_absent_bundle(self):
         result = self.run_script("trust-ca-set.sh", bundle_scenario="not-found")
@@ -563,15 +563,15 @@ class TrustSetScriptTests(TrustFakeOcFixture):
                     {"trust-ca-owns-proxy-reference": "true"}},
         })
 
-    def test_missing_json_tool_fails_before_any_cluster_call(self):
-        # The chart's fail-closed no-tool check.
+    def test_missing_jq_fails_before_any_write(self):
+        # The chart's missing-jq check: the jq certificate extraction follows
+        # the bounded Secret wait, and the failure must surface before any
+        # patch or create against the Proxy or the bundle.
         result = self.run_script("trust-ca-set.sh",
-                                 include_python=False)
+                                 include_jq=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.patches(), [])
-        self.assertFalse(
-            os.path.exists(os.path.join(self.work, "commands.log")),
-            "oc must not be invoked when no JSON tool is available")
+        self.assertIsNone(self.create_payload())
 
 
 class TrustRemoveScriptTests(TrustFakeOcFixture):
@@ -685,8 +685,8 @@ class ConvergeScriptTests(ChartFixture, support.FakeOcScriptFixture):
                      "logLevel": "Normal"},
         }
 
-    def run_script(self, object_doc, include_python=True):
-        bin_dir = self.build_bin_dir(include_python=include_python)
+    def run_script(self, object_doc, include_jq=True):
+        bin_dir = self.build_bin_dir(include_jq=include_jq)
         self.stage_scripts()
         object_file = os.path.join(self.work, "object.json")
         with open(object_file, "w") as f:

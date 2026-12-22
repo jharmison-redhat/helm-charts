@@ -20,7 +20,6 @@ echo "Ensuring ${PLUGIN_NAME} plugin is enabled"
 echo ""
 
 require_oc "cannot enable the console plugin"
-select_json_tool "cannot manipulate the Console plugins"
 
 state_file=$(mktemp) || exit 1
 err_file=$(mktemp) || { rm -f "$state_file"; exit 1; }
@@ -29,39 +28,12 @@ trap 'rm -f "$state_file" "$err_file"' EXIT
 # Prints the plugins array of the Console object JSON in $1 as a
 # newline-separated list, or nothing when the array is absent or empty.
 plugins() {
-  case "$JSON_TOOL" in
-    jq)
-      jq -r '.spec.plugins // [] | .[]' "$1"
-      ;;
-    python3)
-      python3 - "$1" <<'PYEOF'
-import json, sys
-
-with open(sys.argv[1]) as f:
-    doc = json.load(f)
-for name in ((doc.get("spec") or {}).get("plugins") or []):
-    print(name)
-PYEOF
-      ;;
-  esac
+  jq -r '.spec.plugins // [] | .[]' "$1"
 }
 
 # Prints the metadata.resourceVersion of the Console object JSON in $1.
 resource_version() {
-  case "$JSON_TOOL" in
-    jq)
-      jq -r '.metadata.resourceVersion' "$1"
-      ;;
-    python3)
-      python3 - "$1" <<'PYEOF'
-import json, sys
-
-with open(sys.argv[1]) as f:
-    doc = json.load(f)
-print(doc["metadata"]["resourceVersion"])
-PYEOF
-      ;;
-  esac
+  jq -r '.metadata.resourceVersion' "$1"
 }
 
 # Prints the JSON patch that enables the plugin on the Console object JSON
@@ -73,33 +45,15 @@ PYEOF
 plugin_patch() {
   local console_file="$1" mode="$2" rv
   rv=$(resource_version "$console_file")
-  case "$JSON_TOOL" in
-    jq)
-      if [ "$mode" = "create" ]; then
-        jq -nc --arg rv "$rv" --arg name "$PLUGIN_NAME" \
-          '[{op: "test", path: "/metadata/resourceVersion", value: $rv},
-            {op: "add", path: "/spec/plugins", value: [$name]}]'
-      else
-        jq -nc --arg rv "$rv" --arg name "$PLUGIN_NAME" \
-          '[{op: "test", path: "/metadata/resourceVersion", value: $rv},
-            {op: "add", path: "/spec/plugins/-", value: $name}]'
-      fi
-      ;;
-    python3)
-      python3 - "$rv" "$PLUGIN_NAME" "$mode" <<'PYEOF'
-import json, sys
-
-rv, name, mode = sys.argv[1], sys.argv[2], sys.argv[3]
-add = {"op": "add",
-       "path": "/spec/plugins" if mode == "create" else "/spec/plugins/-",
-       "value": [name] if mode == "create" else name}
-print(json.dumps([
-    {"op": "test", "path": "/metadata/resourceVersion", "value": rv},
-    add,
-]))
-PYEOF
-      ;;
-  esac
+  if [ "$mode" = "create" ]; then
+    jq -nc --arg rv "$rv" --arg name "$PLUGIN_NAME" \
+      '[{op: "test", path: "/metadata/resourceVersion", value: $rv},
+        {op: "add", path: "/spec/plugins", value: [$name]}]'
+  else
+    jq -nc --arg rv "$rv" --arg name "$PLUGIN_NAME" \
+      '[{op: "test", path: "/metadata/resourceVersion", value: $rv},
+        {op: "add", path: "/spec/plugins/-", value: $name}]'
+  fi
 }
 
 attempt=1

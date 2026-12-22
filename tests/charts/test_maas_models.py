@@ -264,7 +264,7 @@ class ConfigureTenantScriptTests(ChartFixture):
         self.assertNotRegex(self.log(), r"create|apply|adopt|replace|delete")
 
     def test_no_tools_fails_closed(self):
-        # The chart's fail-closed no-tool check: without oc on the PATH the
+        # The chart's fail-closed no-oc check: without oc on the PATH the
         # readiness read fails immediately (not a 404), so the script exits
         # loudly before any mutation is attempted.
         result = self.run_script(include_oc=False)

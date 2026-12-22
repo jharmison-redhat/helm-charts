@@ -17,58 +17,27 @@ IC_NAMESPACE="openshift-ingress-operator"
 REFERENCE_FILE="${REFERENCE_FILE:-/mnt/router-reference.json}"
 
 require_oc "cannot configure the default IngressController certificate"
-select_json_tool "cannot patch the defaultCertificate reference"
 
 # Computes the defaultCertificate merge patch from the live IngressController
 # JSON read from $1. Prints the patch on stdout, prints nothing when the live
 # reference already matches the expected one (no-op), and exits 4 with a
 # diagnostic when the live reference is foreign.
 compute_patch() {
-  case "$JSON_TOOL" in
-    jq)
-      jq -c --slurpfile ref "$REFERENCE_FILE" '
-        . as $doc
-        | ($ref[0]) as $ref
-        | ($doc.spec.defaultCertificate // null) as $have
-        | if $have == null then
-            {metadata: {resourceVersion: $doc.metadata.resourceVersion},
-             spec: {defaultCertificate: $ref}}
-          elif $have == $ref then empty
-          else
-            ("the default IngressController already references default certificate "
-             + (($have.name // "<unset>"))
-             + " — refusing to overwrite a foreign reference; remove or restore "
-             + "the existing defaultCertificate manually, then re-run this hook")
-            | halt_error(4)
-          end' "$1"
-      ;;
-    python3)
-      python3 - "$REFERENCE_FILE" "$1" <<'PYEOF'
-import json, sys
-
-ref_file, ic_file = sys.argv[1], sys.argv[2]
-with open(ref_file) as f:
-    ref = json.load(f)
-with open(ic_file) as f:
-    doc = json.load(f)
-have = doc.get("spec", {}).get("defaultCertificate")
-if have is None:
-    print(json.dumps({
-        "metadata": {"resourceVersion": doc["metadata"]["resourceVersion"]},
-        "spec": {"defaultCertificate": ref},
-    }))
-elif have == ref:
-    pass
-else:
-    sys.stderr.write(
-        "the default IngressController already references default certificate "
-        + str(have.get("name", "<unset>"))
-        + " — refusing to overwrite a foreign reference; remove or restore "
-        + "the existing defaultCertificate manually, then re-run this hook\n")
-    sys.exit(4)
-PYEOF
-      ;;
-  esac
+  jq -c --slurpfile ref "$REFERENCE_FILE" '
+    . as $doc
+    | ($ref[0]) as $ref
+    | ($doc.spec.defaultCertificate // null) as $have
+    | if $have == null then
+        {metadata: {resourceVersion: $doc.metadata.resourceVersion},
+         spec: {defaultCertificate: $ref}}
+      elif $have == $ref then empty
+      else
+        ("the default IngressController already references default certificate "
+         + (($have.name // "<unset>"))
+         + " — refusing to overwrite a foreign reference; remove or restore "
+         + "the existing defaultCertificate manually, then re-run this hook")
+        | halt_error(4)
+      end' "$1"
 }
 
 write_rc=0

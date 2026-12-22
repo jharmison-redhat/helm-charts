@@ -14,7 +14,6 @@ source "${BASH_SOURCE[0]%/*}/hook-preamble.sh"
 source "${BASH_SOURCE[0]%/*}/logout-redirect.sh"
 
 require_oc "cannot set the console logout redirect"
-select_json_tool "cannot manipulate the Console object"
 
 REDIRECT_URL=$(read_redirect_url)
 

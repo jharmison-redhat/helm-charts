@@ -20,7 +20,6 @@ PROOF_ANNOTATION="openshift-ai/replicas-prior"
 COMPONENTS_FILE="${REPLICAS_COMPONENTS_FILE:-/config/components.txt}"
 
 require_oc "cannot walk back the replica counts"
-select_json_tool "cannot restore Deployment replicas"
 
 if [ ! -s "$COMPONENTS_FILE" ]; then
   echo "ERROR: the component list is missing or empty at ${COMPONENTS_FILE}; the ConfigMap delivery is broken" >&2
@@ -44,22 +43,8 @@ trap 'rm -rf "$workdir"' EXIT
 # Reads the recorded prior from the live Deployment JSON in $1 (empty when
 # the proof annotation is absent).
 prior_proof() {
-  case "$JSON_TOOL" in
-    jq)
-      jq -r --arg ann "$PROOF_ANNOTATION" \
-        '(.metadata.annotations[$ann] // "")' "$1"
-      ;;
-    python3)
-      python3 - "$1" <<'PYEOF'
-import json, os, sys
-
-with open(sys.argv[1]) as f:
-    doc = json.load(f)
-ann = os.environ["PROOF_ANNOTATION"]
-print((doc.get("metadata", {}).get("annotations") or {}).get(ann, ""))
-PYEOF
-      ;;
-  esac
+  jq -r --arg ann "$PROOF_ANNOTATION" \
+    '(.metadata.annotations[$ann] // "")' "$1"
 }
 
 # Fails closed with a targeted diagnostic when the recorded prior is neither
@@ -90,44 +75,18 @@ compute_restore_patch() {
   if [ -n "$proof" ]; then
     validate_prior "$proof" || return "$?"
   fi
-  case "$JSON_TOOL" in
-    jq)
-      jq -c --arg ann "$PROOF_ANNOTATION" '
-        ((.metadata.annotations // {})[$ann] // "") as $proof
-        | if $proof == "" then empty
-          elif $proof == "unset" then
-            {metadata: {resourceVersion: .metadata.resourceVersion,
-                        annotations: {($ann): null}},
-             spec: {replicas: null}}
-          else
-            {metadata: {resourceVersion: .metadata.resourceVersion,
-                        annotations: {($ann): null}},
-             spec: {replicas: ($proof | tonumber)}}
-          end' "$1"
-      ;;
-    python3)
-      python3 - "$1" <<'PYEOF'
-import json, os, sys
-
-with open(sys.argv[1]) as f:
-    doc = json.load(f)
-ann = os.environ["PROOF_ANNOTATION"]
-
-proof = (doc.get("metadata", {}).get("annotations") or {}).get(ann)
-if not proof:
-    sys.exit(0)
-patch = {"metadata": {
-    "resourceVersion": doc["metadata"]["resourceVersion"],
-    "annotations": {ann: None},
-}}
-if proof == "unset":
-    patch["spec"] = {"replicas": None}
-else:
-    patch["spec"] = {"replicas": int(proof)}
-print(json.dumps(patch))
-PYEOF
-      ;;
-  esac
+  jq -c --arg ann "$PROOF_ANNOTATION" '
+    ((.metadata.annotations // {})[$ann] // "") as $proof
+    | if $proof == "" then empty
+      elif $proof == "unset" then
+        {metadata: {resourceVersion: .metadata.resourceVersion,
+                    annotations: {($ann): null}},
+         spec: {replicas: null}}
+      else
+        {metadata: {resourceVersion: .metadata.resourceVersion,
+                    annotations: {($ann): null}},
+         spec: {replicas: ($proof | tonumber)}}
+      end' "$1"
 }
 
 for component in "${components[@]}"; do

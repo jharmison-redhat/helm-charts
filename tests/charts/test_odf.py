@@ -6,13 +6,13 @@ pinning), the platform-objects-never-render contracts (no Node manifests
 and no OCSInitialization manifest — the field lives on the StorageCluster
 and the CR is operator-managed), the disks-entry render validation, the
 hook-script smoke set (one happy-path run per script plus the chart's
-fail-closed no-tool check), and the guard-without-pin hook contract.
+missing-jq check), and the guard-without-pin hook contract.
 
 Render tests run the chart through ``helm template`` (odf has no chart
 dependencies, so no stubs or registry access are needed). Per the repo's
 unit-test policy the script-execution layer is that minimal smoke set, on a
-python3-only restricted PATH built entirely from symlinks, so neither a
-real ``oc`` nor the test host's ambient tools can leak into the run.
+jq-only restricted PATH built entirely from symlinks, so neither a real
+``oc`` nor the test host's ambient tools can leak into the run.
 State-machine behavior (409 retries, foreign-value STOP, walk-back proof,
 node-wait timeout) is proven by live-cluster validation, not fixtures.
 """
@@ -178,7 +178,7 @@ class FakeOcScriptFixture(ChartFixture, support.FakeOcScriptFixture):
 
 class NodeLabelScriptTests(FakeOcScriptFixture):
     """Smoke set for the rendered node-label hook scripts: one happy-path
-    run per script plus the chart's fail-closed no-tool check."""
+    run per script plus the chart's missing-jq check."""
 
     def setUp(self):
         super().setUp()
@@ -231,15 +231,13 @@ class NodeLabelScriptTests(FakeOcScriptFixture):
                          "annotations": {PROOF_ANNOTATION: None}},
         })
 
-    def test_missing_json_tool_fails_before_any_cluster_call(self):
-        # The chart's fail-closed no-tool check.
+    def test_missing_jq_fails_before_any_write(self):
+        # The chart's missing-jq check: the scripts' first jq use follows the
+        # wait loop's reads, and the failure must surface before any patch.
         result = self.run_script("label-storage-nodes-set.sh",
-                                 self.node_doc(), include_python=False)
+                                 self.node_doc(), include_jq=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.patches(), [])
-        self.assertFalse(
-            os.path.exists(os.path.join(self.work, "commands.log")),
-            "oc must not be invoked when no JSON tool is available")
 
 
 class ConsolePluginScriptTests(FakeOcScriptFixture):

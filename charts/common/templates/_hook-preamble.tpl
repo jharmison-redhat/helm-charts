@@ -9,12 +9,13 @@ needed. Any edit to this payload is a rendered-output change across ALL
 consumers at once and re-owes live validation of each one's hook surfaces.
 The payload must never contain {{ (Go-template action) */}}
 {{- define "common.hook-preamble" -}}
-# Shared preamble for this chart's hook scripts: fail-closed tool selection
-# and the bounded-conflict-retry conditional-write mechanics. Each hook
-# script sources this file from its own directory (the lib is delivered into
-# the same ConfigMap as the script) and keeps its object- and field-specific
-# logic — resources, JSON payloads, and diagnostics beyond what the helpers
-# parameterize — local to itself.
+# Shared preamble for this chart's hook scripts: the bounded-conflict-retry
+# conditional-write mechanics. Each hook script sources this file from its
+# own directory (the lib is delivered into the same ConfigMap as the script)
+# and keeps its object- and field-specific logic — resources, JSON payloads,
+# and diagnostics beyond what the helpers parameterize — local to itself.
+# The scripts' JSON tooling is jq, delivered by the tools image; a missing jq
+# fails on use.
 
 REQUEST_TIMEOUT="30s"
 MAX_ATTEMPTS=5
@@ -25,20 +26,6 @@ RETRY_SLEEP=2
 require_oc() {
   if ! command -v oc >/dev/null 2>&1; then
     echo "ERROR: the oc CLI is not available in this image; $1" >&2
-    exit 1
-  fi
-}
-
-# Sets JSON_TOOL to jq when available, else python3, and exits fail-closed
-# when neither exists. $1 completes the error message with what the hook
-# needed JSON tooling for.
-select_json_tool() {
-  if command -v jq >/dev/null 2>&1; then
-    JSON_TOOL=jq
-  elif command -v python3 >/dev/null 2>&1; then
-    JSON_TOOL=python3
-  else
-    echo "ERROR: neither jq nor python3 is available in this image; $1" >&2
     exit 1
   fi
 }

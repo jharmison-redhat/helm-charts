@@ -224,8 +224,7 @@ class _WireFixture(ChartFixture, support.FakeOcScriptFixture):
     jq tool path."""
 
     work_prefix = "oa-maasdb-"
-    bin_tools = ["mktemp", "grep", "sleep", "rm", "cat", "date", "base64",
-                 "jq"]
+    bin_tools = ["mktemp", "grep", "sleep", "rm", "cat", "date", "base64"]
     fake_oc_script = FAKE_OC_WIRE
 
     def external_values(self):

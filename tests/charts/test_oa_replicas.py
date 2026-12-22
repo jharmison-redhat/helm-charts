@@ -48,7 +48,7 @@ class _ReplicasScriptFixture(_ReplicasValuesMixin, ChartFixture,
                              support.FakeOcScriptFixture):
     """Executes the rendered replicas hook scripts against a fake oc binary
     (this module's FAKE_OC_REPLICAS): a restricted PATH built solely from
-    symlinks in an isolated bin directory (python3 as the single JSON tool,
+    symlinks in an isolated bin directory (jq as the single JSON tool,
     core utilities, and the fake oc), the scripts staged in one directory
     (they source the shared preamble from their own directory, mirroring
     the single ConfigMap mount), and an explicit minimal child
@@ -178,10 +178,11 @@ class ReplicaSurfaceTests(_ReplicasValuesMixin, ChartFixture):
 
 class EnforceReplicasScriptTests(_ReplicasScriptFixture):
     """Minimal smoke set for the replica hook scripts, per the repo's
-    unit-test policy: one happy-path run per script (python3-only tool path)
-    plus the chart's fail-closed no-tool check. State-machine behavior
-    (drift correction, recreate re-baselining, 409 retries, foreign-proof
-    walk-back) is proven by live-cluster validation, not fixtures."""
+    unit-test policy: one happy-path run per script (jq-only tool path).
+    The chart's missing-jq check lives in the operand module
+    (test_oa_operand.py); state-machine behavior (drift correction,
+    recreate re-baselining, 409 retries, foreign-proof walk-back) is
+    proven by live-cluster validation, not fixtures."""
 
     def test_enforce_happy_path_smoke(self):
         self.stage_scripts(self.replicas_values(dashboard=1))
@@ -221,7 +222,7 @@ class EnforceReplicasScriptTests(_ReplicasScriptFixture):
         self.assertNotIn("delete", self.log())
 
     def test_no_oc_fails_closed(self):
-        # The chart's fail-closed no-tool check: with no oc on PATH the
+        # The chart's fail-closed no-oc check: with no oc on PATH the
         # enforce script fails before any mutation.
         self.stage_scripts(self.replicas_values(dashboard=1))
         bin_dir = self.build_bin_dir(include_oc=False)

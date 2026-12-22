@@ -31,7 +31,6 @@ PROOF_ANNOTATION="keycloak/proof"
 export SERVING_CERT_ANNOTATION PROOF_ANNOTATION SERVING_CERT_SECRET_NAME
 
 require_oc "cannot remove the Keycloak service serving-certificate annotation"
-select_json_tool "cannot manipulate the Service annotations"
 
 workdir=$(mktemp -d) || exit 1
 trap 'rm -rf "$workdir"' EXIT
@@ -51,20 +50,7 @@ fi
 # Prints the value of annotation $2 from the Service JSON in $1, or an
 # empty string when it is absent.
 annotation_value() {
-  case "$JSON_TOOL" in
-    jq)
-      jq -r --arg ann "$2" '.metadata.annotations[$ann] // ""' "$1"
-      ;;
-    python3)
-      python3 - "$1" "$2" <<'PYEOF'
-import json, sys
-
-with open(sys.argv[1]) as f:
-    doc = json.load(f)
-print((doc.get("metadata", {}).get("annotations") or {}).get(sys.argv[2]) or "")
-PYEOF
-      ;;
-  esac
+  jq -r --arg ann "$2" '.metadata.annotations[$ann] // ""' "$1"
 }
 
 # Fails closed when the proof annotation is present but not the JSON object
@@ -72,28 +58,10 @@ PYEOF
 # authorizes writes).
 require_readable_proof() {
   if [ -n "$1" ]; then
-    case "$JSON_TOOL" in
-      jq)
-        printf '%s' "$1" | jq -e 'type == "object"' >/dev/null 2>&1 || {
-          echo "ERROR: the ${PROOF_ANNOTATION} annotation on Service/$SERVICE_NAME is not a JSON object — refusing to modify a Service whose proof state cannot be read" >&2
-          exit 1
-        }
-        ;;
-      python3)
-        python3 -c 'import json, sys
-
-try:
-    proof = json.load(sys.stdin)
-except ValueError:
-    proof = None
-if not isinstance(proof, dict):
-    sys.stderr.write(
-        "the " + sys.argv[1] + " annotation on Service/" + sys.argv[2]
-        + " is not a JSON object — refusing to modify a Service whose proof "
-        + "state cannot be read\n")
-    sys.exit(1)' "$PROOF_ANNOTATION" "$SERVICE_NAME" <<<"$1"
-        ;;
-    esac
+    printf '%s' "$1" | jq -e 'type == "object"' >/dev/null 2>&1 || {
+      echo "ERROR: the ${PROOF_ANNOTATION} annotation on Service/$SERVICE_NAME is not a JSON object — refusing to modify a Service whose proof state cannot be read" >&2
+      exit 1
+    }
   fi
 }
 
@@ -113,45 +81,21 @@ CERT_VALUE=$(annotation_value "$SERVICE_FILE" "$SERVING_CERT_ANNOTATION")
 # value, only the proof annotation cleared otherwise, and nothing to
 # change when the proof is already gone.
 compute_restore_patch() {
-  case "$JSON_TOOL" in
-    jq)
-      jq -c --arg cert_ann "$SERVING_CERT_ANNOTATION" \
-            --arg proof_ann "$PROOF_ANNOTATION" \
-            --arg secret "$SERVING_CERT_SECRET_NAME" '
-        . as $doc
-        | (($doc.metadata.annotations // {})) as $annotations
-        | ($annotations[$cert_ann] // "") as $current
-        | if ($annotations[$proof_ann] // "") == "" then empty
-          elif $current == $secret then
-            {metadata: {resourceVersion: $doc.metadata.resourceVersion,
-                        annotations: {($cert_ann): null,
-                                      ($proof_ann): null}}}
-          else
-            {metadata: {resourceVersion: $doc.metadata.resourceVersion,
-                        annotations: {($proof_ann): null}}}
-          end' "$1"
-      ;;
-    python3)
-      python3 - "$1" <<'PYEOF'
-import json, os, sys
-
-with open(sys.argv[1]) as f:
-    doc = json.load(f)
-annotations = doc.get("metadata", {}).get("annotations") or {}
-proof_key = os.environ["PROOF_ANNOTATION"]
-if not (annotations.get(proof_key) or ""):
-    raise SystemExit(0)
-patch = {"metadata": {
-    "resourceVersion": doc["metadata"]["resourceVersion"],
-    "annotations": {proof_key: None},
-}}
-cert_key = os.environ["SERVING_CERT_ANNOTATION"]
-if (annotations.get(cert_key) or "") == os.environ["SERVING_CERT_SECRET_NAME"]:
-    patch["metadata"]["annotations"][cert_key] = None
-print(json.dumps(patch))
-PYEOF
-      ;;
-  esac
+  jq -c --arg cert_ann "$SERVING_CERT_ANNOTATION" \
+        --arg proof_ann "$PROOF_ANNOTATION" \
+        --arg secret "$SERVING_CERT_SECRET_NAME" '
+    . as $doc
+    | (($doc.metadata.annotations // {})) as $annotations
+    | ($annotations[$cert_ann] // "") as $current
+    | if ($annotations[$proof_ann] // "") == "" then empty
+      elif $current == $secret then
+        {metadata: {resourceVersion: $doc.metadata.resourceVersion,
+                    annotations: {($cert_ann): null,
+                                  ($proof_ann): null}}}
+      else
+        {metadata: {resourceVersion: $doc.metadata.resourceVersion,
+                    annotations: {($proof_ann): null}}}
+      end' "$1"
 }
 
 write_rc=0

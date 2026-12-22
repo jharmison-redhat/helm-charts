@@ -27,7 +27,6 @@ export WAIT_TIMEOUT="${WAIT_TIMEOUT:-120}"
 POLL_INTERVAL="${POLL_INTERVAL:-5}"
 
 require_oc "cannot converge the CertManager operator configuration"
-select_json_tool "cannot converge the CertManager operator configuration"
 
 workdir=$(mktemp -d) || exit 1
 trap 'rm -rf "$workdir"' EXIT
@@ -89,35 +88,12 @@ wait_for_object() {
 # is compared — other spec fields the operator sets are neither matched nor
 # patched (the merge patch itself preserves unmanaged live fields).
 compute_patch() {
-  case "$JSON_TOOL" in
-    jq)
-      jq -c --slurpfile desired "$CERT_MANAGER_ARGS" '
-        ($desired[0].spec.controllerConfig.overrideArgs) as $des
-        | if ((.spec.controllerConfig.overrideArgs // []) == $des) then empty
-          else {metadata: {resourceVersion: .metadata.resourceVersion},
-                spec: {controllerConfig: {overrideArgs: $des}}}
-          end' "$1"
-      ;;
-    python3)
-      python3 - "$1" <<'PYEOF'
-import json, os, sys
-
-with open(sys.argv[1]) as f:
-    doc = json.load(f)
-with open(os.environ["CERT_MANAGER_ARGS"]) as f:
-    desired = json.load(f)["spec"]["controllerConfig"]["overrideArgs"]
-
-live = (((doc.get("spec") or {}).get("controllerConfig") or {})
-        .get("overrideArgs") or [])
-if live == desired:
-    raise SystemExit(0)
-print(json.dumps({
-    "metadata": {"resourceVersion": doc["metadata"]["resourceVersion"]},
-    "spec": {"controllerConfig": {"overrideArgs": desired}},
-}))
-PYEOF
-      ;;
-  esac
+  jq -c --slurpfile desired "$CERT_MANAGER_ARGS" '
+    ($desired[0].spec.controllerConfig.overrideArgs) as $des
+    | if ((.spec.controllerConfig.overrideArgs // []) == $des) then empty
+      else {metadata: {resourceVersion: .metadata.resourceVersion},
+            spec: {controllerConfig: {overrideArgs: $des}}}
+      end' "$1"
 }
 
 # One deadline shared by both wait phases (CRD establishment, the object):

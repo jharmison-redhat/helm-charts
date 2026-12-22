@@ -24,7 +24,6 @@ NODE_WAIT_TIMEOUT="${NODE_WAIT_TIMEOUT:-300}"
 NODE_POLL_INTERVAL="${NODE_POLL_INTERVAL:-5}"
 
 require_oc "cannot label the storage nodes"
-select_json_tool "cannot manipulate Node labels"
 
 if [ ! -s "$NODES_FILE" ]; then
   echo "ERROR: the node list is missing or empty at ${NODES_FILE}; the hook ConfigMap delivery is broken" >&2
@@ -83,49 +82,20 @@ wait_for_nodes() {
 # the label is already present with its empty value; exits 4 after its own
 # diagnostic when the label carries a non-empty foreign value.
 compute_label_patch() {
-  case "$JSON_TOOL" in
-    jq)
-      jq -c --arg node "$NODE_NAME" --arg key "$LABEL_KEY" \
-            --arg ann "$PROOF_ANNOTATION" '
-        (try (.metadata.labels[$key]) catch null) as $label
-        | if ($label != null and $label != "") then
-            ("node " + $node + " already carries the label " + $key
-             + " with foreign value " + $label + " — refusing to overwrite "
-             + "a value this chart did not set; remove or correct that label "
-             + "manually, then re-run this hook")
-            | halt_error(4)
-          elif $label == null then
-            {metadata: {resourceVersion: .metadata.resourceVersion,
-                        labels: {($key): ""},
-                        annotations: {($ann): "true"}}}
-          else empty end' "$1"
-      ;;
-    python3)
-      python3 - "$1" <<'PYEOF'
-import json, os, sys
-
-with open(sys.argv[1]) as f:
-    doc = json.load(f)
-key = os.environ["LABEL_KEY"]
-ann = os.environ["PROOF_ANNOTATION"]
-
-label = (doc.get("metadata", {}).get("labels") or {}).get(key)
-if label is not None and label != "":
-    sys.stderr.write(
-        "node " + os.environ["NODE_NAME"] + " already carries the label "
-        + key + " with foreign value " + label + " — refusing to overwrite "
-        "a value this chart did not set; remove or correct that label "
-        "manually, then re-run this hook\n")
-    sys.exit(4)
-if label is None:
-    print(json.dumps({
-        "metadata": {"resourceVersion": doc["metadata"]["resourceVersion"],
-                     "labels": {key: ""},
-                     "annotations": {ann: "true"}},
-    }))
-PYEOF
-      ;;
-  esac
+  jq -c --arg node "$NODE_NAME" --arg key "$LABEL_KEY" \
+        --arg ann "$PROOF_ANNOTATION" '
+    (try (.metadata.labels[$key]) catch null) as $label
+    | if ($label != null and $label != "") then
+        ("node " + $node + " already carries the label " + $key
+         + " with foreign value " + $label + " — refusing to overwrite "
+         + "a value this chart did not set; remove or correct that label "
+         + "manually, then re-run this hook")
+        | halt_error(4)
+      elif $label == null then
+        {metadata: {resourceVersion: .metadata.resourceVersion,
+                    labels: {($key): ""},
+                    annotations: {($ann): "true"}}}
+      else empty end' "$1"
 }
 
 wait_for_nodes

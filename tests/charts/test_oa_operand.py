@@ -84,8 +84,8 @@ class _OperandScriptFixture(ChartFixture, support.FakeOcScriptFixture):
     """Executes the rendered operand hook scripts against a fake oc binary
     (this module's FAKE_OC_OPERAND): the family's script ConfigMap staged
     into one directory (scripts and JSON payloads side by side, mirroring
-    the single ConfigMap mount), a restricted PATH (python3 as the single
-    JSON tool, core utilities, the fake oc), and per-test object JSON files
+    the single ConfigMap mount), a restricted PATH (jq as the single JSON
+    tool, core utilities, the fake oc), and per-test object JSON files
     the fake oc serves."""
 
     work_prefix = "oa-operand-"
@@ -112,9 +112,10 @@ class _OperandScriptFixture(ChartFixture, support.FakeOcScriptFixture):
         self.stage_scripts(cms[0]["data"])
         return cms[0]["metadata"]["name"]
 
-    def run_script(self, script_name, env_extra, absent=False):
+    def run_script(self, script_name, env_extra, absent=False,
+                   include_jq=True):
         env = {
-            "PATH": self.build_bin_dir(),
+            "PATH": self.build_bin_dir(include_jq=include_jq),
             "HOME": self.work,
             "TMPDIR": self.work,
             "OC_LOG": os.path.join(self.work, "commands.log"),
@@ -273,6 +274,26 @@ class OperandDeleteScriptTests(_OperandScriptFixture):
         self.assertIn("odhdashboardconfigs.opendatahub.io/odh-dashboard-config",
                       delete_lines[0])
         self.assertIn("redhat-ods-applications", delete_lines[0])
+
+    def test_missing_jq_fails_before_any_mutation(self):
+        # The chart's missing-jq check: the jq proof extraction follows the
+        # object read, and the failure must surface before any delete.
+        self.FAMILY_FRAGMENT = "dashboard-config"
+        self.stage_cm()
+        with open(self.object_file, "w") as f:
+            json.dump({"metadata": {
+                "name": "odh-dashboard-config",
+                "namespace": "redhat-ods-applications",
+                "resourceVersion": "43",
+                "annotations": {"openshift-ai/chart-created": "true"}},
+                "spec": {}}, f)
+        result = self.run_script("delete-chart-created-cr.sh", {
+            "RESOURCE": "odhdashboardconfigs.opendatahub.io/odh-dashboard-config",
+            "OBJECT_NAME": "odh-dashboard-config",
+            "OBJECT_NAMESPACE": "redhat-ods-applications",
+        }, include_jq=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn(" delete ", self.log())
 
 
 class OperandConvergeScriptTests(_OperandScriptFixture):

@@ -24,7 +24,6 @@ DESIRED_FILE="${DESIRED_FILE:-/mnt/subscription.json}"
 PROOF_ANNOTATION="install-operators/proof"
 
 require_oc "cannot upsert the operator Subscription"
-select_json_tool "cannot manipulate the Subscription spec"
 
 export PROOF_ANNOTATION DESIRED_FILE
 if [ ! -f "$DESIRED_FILE" ]; then
@@ -35,16 +34,7 @@ fi
 # Prints the target Subscription's name and namespace from the desired
 # configuration.
 desired_field() {
-  case "$JSON_TOOL" in
-    jq)
-      jq -r --arg field "$1" '.[$field]' "$DESIRED_FILE"
-      ;;
-    python3)
-      python3 -c 'import json, os, sys
-
-print(json.load(open(os.environ["DESIRED_FILE"]))[sys.argv[1]])' "$1"
-      ;;
-  esac
+  jq -r --arg field "$1" '.[$field]' "$DESIRED_FILE"
 }
 
 # Prints the set merge patch from the live Subscription JSON in $1: every
@@ -52,72 +42,30 @@ print(json.load(open(os.environ["DESIRED_FILE"]))[sys.argv[1]])' "$1"
 # fields converge to null, removing only that key). Emits nothing when the
 # live Subscription already matches.
 compute_set_patch() {
-  case "$JSON_TOOL" in
-    jq)
-      jq -c --slurpfile cfg "$DESIRED_FILE" '
-        . as $doc
-        | ($cfg[0].spec) as $want
-        | ($doc.spec // {}) as $have
-        | ($want.config.env // null) as $wantEnv
-        | ($have.config.env // null) as $haveEnv
-        | [($want | del(.config) | to_entries[]
-            | select(.value != ($have[.key] // null))
-            | {(.key): .value})] as $scalarEntries
-        | (if $wantEnv != $haveEnv then [{"env": $wantEnv}] else [] end) as $envEntry
-        | if ($scalarEntries | length) == 0 and ($envEntry | length) == 0
-          then empty
-          else
-            {metadata: {resourceVersion: $doc.metadata.resourceVersion},
-             spec: (((($scalarEntries | add) // {})
-                     + (if ($envEntry | length) > 0
-                        then {config: ($envEntry[0])} else {} end)))}
-          end' "$1"
-      ;;
-    python3)
-      python3 - "$1" <<'PYEOF'
-import json, os, sys
-
-with open(os.environ["DESIRED_FILE"]) as f:
-    desired = json.load(f)
-with open(sys.argv[1]) as f:
-    doc = json.load(f)
-have = doc.get("spec") or {}
-want = desired["spec"]
-
-spec_patch = {}
-for key, value in want.items():
-    if key == "config":
-        continue
-    if value != have.get(key):
-        spec_patch[key] = value
-want_env = (want.get("config") or {}).get("env")
-have_env = (have.get("config") or {}).get("env")
-if want_env != have_env:
-    spec_patch["config"] = {"env": want_env}
-if not spec_patch:
-    sys.exit(0)
-print(json.dumps({
-    "metadata": {"resourceVersion": doc["metadata"]["resourceVersion"]},
-    "spec": spec_patch,
-}))
-PYEOF
-      ;;
-  esac
+  jq -c --slurpfile cfg "$DESIRED_FILE" '
+    . as $doc
+    | ($cfg[0].spec) as $want
+    | ($doc.spec // {}) as $have
+    | ($want.config.env // null) as $wantEnv
+    | ($have.config.env // null) as $haveEnv
+    | [($want | del(.config) | to_entries[]
+        | select(.value != ($have[.key] // null))
+        | {(.key): .value})] as $scalarEntries
+    | (if $wantEnv != $haveEnv then [{"env": $wantEnv}] else [] end) as $envEntry
+    | if ($scalarEntries | length) == 0 and ($envEntry | length) == 0
+      then empty
+      else
+        {metadata: {resourceVersion: $doc.metadata.resourceVersion},
+         spec: (((($scalarEntries | add) // {})
+                 + (if ($envEntry | length) > 0
+                    then {config: ($envEntry[0])} else {} end)))}
+      end' "$1"
 }
 
 # Prints the create manifest (with the creation-proof annotation and the
 # chart's labels baked in) from the desired configuration.
 print_manifest() {
-  case "$JSON_TOOL" in
-    jq)
-      jq -c '.manifest' "$DESIRED_FILE"
-      ;;
-    python3)
-      python3 -c 'import json, os
-
-print(json.dumps(json.load(open(os.environ["DESIRED_FILE"]))["manifest"]))'
-      ;;
-  esac
+  jq -c '.manifest' "$DESIRED_FILE"
 }
 
 # Merges into a Subscription that appeared (or was won in a create race) after

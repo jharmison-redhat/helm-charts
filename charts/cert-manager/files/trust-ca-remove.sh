@@ -41,7 +41,6 @@ export BUNDLE_NAME BUNDLE_NAMESPACE BUNDLE_KEY SECRET_KEY \
   OWNERSHIP_ANNOTATION HISTORY_ANNOTATION
 
 require_oc "cannot walk back the cluster trust integration"
-select_json_tool "cannot manipulate the cluster trust bundle"
 
 workdir=$(mktemp -d) || exit 1
 trap 'rm -rf "$workdir"' EXIT
@@ -52,20 +51,7 @@ BUNDLE_FILE="$workdir/bundle.json"
 # Prints the value of annotation $2 from the bundle JSON in $1, or an empty
 # string when it is absent.
 bundle_annotation() {
-  case "$JSON_TOOL" in
-    jq)
-      jq -r --arg key "$2" '.metadata.annotations[$key] // ""' "$1"
-      ;;
-    python3)
-      python3 - "$1" "$2" <<'PYEOF'
-import json, sys
-
-with open(sys.argv[1]) as f:
-    doc = json.load(f)
-print((doc.get("metadata", {}).get("annotations") or {}).get(sys.argv[2]) or "")
-PYEOF
-      ;;
-  esac
+  jq -r --arg key "$2" '.metadata.annotations[$key] // ""' "$1"
 }
 
 # Classifies the bundle JSON in $1 for teardown and prints a JSON verdict:
@@ -77,97 +63,34 @@ PYEOF
 # certificate-free (whitespace-only) content merely classifies as holding
 # nothing of this chart's.
 classify_bundle() {
-  case "$JSON_TOOL" in
-    jq)
-      jq -c --arg key "$BUNDLE_KEY" --arg cur "$CURRENT_BLOCK" \
-            --arg hist_ann "$HISTORY_ANNOTATION" \
-            --arg obj "the user-ca-bundle ConfigMap content" \
-            --arg tail "inspect and fix the bundle manually" \
-            --arg fatal_empty false \
-            "$TRUST_PEM_JQ_DEFS"'
-        pem_guard($obj; $tail; $fatal_empty) as $have
-        | (try ((.metadata.annotations[$hist_ann] // "[]") | fromjson
-                | (if type == "array" then . else [] end)) catch []) as $hist_list
-        | ([(if $cur != "" then ($cur | @base64) else empty end)] + $hist_list) as $ours_b64
-        | [$have[]
-           | select((@base64) as $pb | $ours_b64 | index($pb) != null)] as $ours_list
-        | if ($ours_list | length) == 0 then
-            {action: "none",
-             reason: (if ($have | length) == 0 then "empty" else "no-ours" end),
-             hist: ($hist_list | length)}
-          else
-            [$have[]
-             | select((@base64) as $pb | $ours_b64 | index($pb) == null)] as $remaining
-            | if ($remaining | length) == 0 then {action: "delete"}
-              else {action: "write", data: ($remaining | join(""))} end
-          end' "$1"
-      ;;
-    python3)
-      python3 - "$1" <<'PYEOF'
-import base64, json, os, sys
-
-exec(os.environ["TRUST_PEM_PY"])
-
-with open(sys.argv[1]) as f:
-    doc = json.load(f)
-cur = os.environ.get("CURRENT_BLOCK", "")
-hist_ann = os.environ["HISTORY_ANNOTATION"]
-raw = (doc.get("data") or {}).get(os.environ["BUNDLE_KEY"]) or ""
-try:
-    blocks = pem_parse(raw)
-except ValueError as err:
-    if str(err) == "empty":
-        # Whitespace-only content holds nothing of this chart's; there is
-        # nothing to fail closed over
-        blocks = []
-    else:
-        pem_fail("the user-ca-bundle ConfigMap content",
-                 "inspect and fix the bundle manually", str(err))
-try:
-    hist_list = json.loads(
-        (doc.get("metadata", {}).get("annotations") or {}).get(hist_ann) or "[]")
-except (ValueError, TypeError):
-    hist_list = []
-if not isinstance(hist_list, list):
-    hist_list = []
-
-def ours(block):
-    if cur and block == cur:
-        return True
-    return base64.b64encode(block.encode()).decode() in hist_list
-
-ours_list = [b for b in blocks if ours(b)]
-if not ours_list:
-    print(json.dumps({"action": "none",
-                      "reason": "empty" if not blocks else "no-ours",
-                      "hist": len(hist_list)}))
-else:
-    remaining = [b for b in blocks if not ours(b)]
-    if remaining:
-        print(json.dumps({"action": "write", "data": "".join(remaining)}))
-    else:
-        print(json.dumps({"action": "delete"}))
-PYEOF
-      ;;
-  esac
+  jq -c --arg key "$BUNDLE_KEY" --arg cur "$CURRENT_BLOCK" \
+        --arg hist_ann "$HISTORY_ANNOTATION" \
+        --arg obj "the user-ca-bundle ConfigMap content" \
+        --arg tail "inspect and fix the bundle manually" \
+        --arg fatal_empty false \
+        "$TRUST_PEM_JQ_DEFS"'
+    pem_guard($obj; $tail; $fatal_empty) as $have
+    | (try ((.metadata.annotations[$hist_ann] // "[]") | fromjson
+            | (if type == "array" then . else [] end)) catch []) as $hist_list
+    | ([(if $cur != "" then ($cur | @base64) else empty end)] + $hist_list) as $ours_b64
+    | [$have[]
+       | select((@base64) as $pb | $ours_b64 | index($pb) != null)] as $ours_list
+    | if ($ours_list | length) == 0 then
+        {action: "none",
+         reason: (if ($have | length) == 0 then "empty" else "no-ours" end),
+         hist: ($hist_list | length)}
+      else
+        [$have[]
+         | select((@base64) as $pb | $ours_b64 | index($pb) == null)] as $remaining
+        | if ($remaining | length) == 0 then {action: "delete"}
+          else {action: "write", data: ($remaining | join(""))} end
+      end' "$1"
 }
 
 # Prints the value of field $1 from the verdict JSON read from stdin, or an
 # empty string when it is absent.
 verdict_field() {
-  case "$JSON_TOOL" in
-    jq)
-      jq -r --arg key "$1" '.[$key] // ""'
-      ;;
-    python3)
-      # The verdict arrives on stdin, so the code must come from -c rather
-      # than a heredoc, which would consume the pipe
-      python3 -c 'import json, sys
-
-verdict = json.load(sys.stdin)
-print(verdict.get(sys.argv[1], ""))' "$1"
-      ;;
-  esac
+  jq -r --arg key "$1" '.[$key] // ""'
 }
 
 # Computes the bundle merge patch from the live bundle JSON in $1: the
@@ -203,60 +126,21 @@ compute_bundle_remove() {
       return 4
       ;;
   esac
-  case "$JSON_TOOL" in
-    jq)
-      jq -c --arg key "$BUNDLE_KEY" --arg hist_ann "$HISTORY_ANNOTATION" \
-            --arg own_ann "$OWNERSHIP_ANNOTATION" --arg data "$data" '
-        {metadata: {resourceVersion: .metadata.resourceVersion,
-                    annotations: {($hist_ann): null, ($own_ann): null}},
-         data: {($key): (if $data == "" then null else $data end)}}' "$1"
-      ;;
-    python3)
-      python3 - "$1" "$data" <<'PYEOF'
-import json, os, sys
-
-with open(sys.argv[1]) as f:
-    doc = json.load(f)
-data = sys.argv[2]
-print(json.dumps({
-    "metadata": {"resourceVersion": doc["metadata"]["resourceVersion"],
-                 "annotations": {os.environ["HISTORY_ANNOTATION"]: None,
-                                 os.environ["OWNERSHIP_ANNOTATION"]: None}},
-    "data": {os.environ["BUNDLE_KEY"]: data or None},
-}))
-PYEOF
-      ;;
-  esac
+  jq -c --arg key "$BUNDLE_KEY" --arg hist_ann "$HISTORY_ANNOTATION" \
+        --arg own_ann "$OWNERSHIP_ANNOTATION" --arg data "$data" '
+    {metadata: {resourceVersion: .metadata.resourceVersion,
+                annotations: {($hist_ann): null, ($own_ann): null}},
+     data: {($key): (if $data == "" then null else $data end)}}' "$1"
 }
 
 # Computes the trustedCA unset patch from the live Proxy JSON in $1; emits
 # nothing when the fresh reference no longer points at this chart's bundle.
 compute_proxy_unset() {
-  case "$JSON_TOOL" in
-    jq)
-      jq -c --arg name "$BUNDLE_NAME" '
-        if ((.spec.trustedCA.name // "") != $name) then empty
-        else {metadata: {resourceVersion: .metadata.resourceVersion},
-              spec: {trustedCA: null}}
-        end' "$1"
-      ;;
-    python3)
-      python3 - "$1" <<'PYEOF'
-import json, os, sys
-
-with open(sys.argv[1]) as f:
-    doc = json.load(f)
-name = os.environ["BUNDLE_NAME"]
-ref = (((doc.get("spec") or {}).get("trustedCA") or {}).get("name")) or ""
-if ref != name:
-    sys.exit(0)
-print(json.dumps({
-    "metadata": {"resourceVersion": doc["metadata"]["resourceVersion"]},
-    "spec": {"trustedCA": None},
-}))
-PYEOF
-      ;;
-  esac
+  jq -c --arg name "$BUNDLE_NAME" '
+    if ((.spec.trustedCA.name // "") != $name) then empty
+    else {metadata: {resourceVersion: .metadata.resourceVersion},
+          spec: {trustedCA: null}}
+    end' "$1"
 }
 
 bundle_present=1

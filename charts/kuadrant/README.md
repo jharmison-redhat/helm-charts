@@ -125,7 +125,7 @@ Real defaults live in `values.yaml` and are overridable by the consumer. Notable
   probes, and the `oc rollout status` timeout for the operator deployment (defaults: 120, 5, 300). The restart Job's
   `activeDeadlineSeconds` covers the hook's worst case: four operators waiting up to the CSV deadline each (4×120s), the
   rollout timeout, plus a 30s margin — 810s at the defaults
-- `global.toolsImage` — image for the hook Job containers
+- `global.toolsImage` — image for the hook Job containers (must carry the `oc` CLI and `jq`)
 
 Tested versions
 ---------------

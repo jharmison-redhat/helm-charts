@@ -81,35 +81,13 @@ wait_for_crd() {
 # patched, so a converged object produces no patch on every subsequent run
 # (the merge patch itself preserves unmanaged live fields).
 compute_converge_patch() {
-  case "$JSON_TOOL" in
-    jq)
-      jq -c --slurpfile desired "$SPEC_PAYLOAD" '
-        ($desired[0].spec // {}) as $des
-        | if ((.spec // {}) | with_entries(.key as $k | select($des | has($k)))) == $des
-          then empty
-          else {metadata: {resourceVersion: .metadata.resourceVersion},
-                spec: $des}
-          end' "$1"
-      ;;
-    python3)
-      python3 - "$1" <<'PYEOF'
-import json, os, sys
-
-with open(sys.argv[1]) as f:
-    doc = json.load(f)
-with open(os.environ["SPEC_PAYLOAD"]) as f:
-    desired = json.load(f).get("spec") or {}
-
-live = doc.get("spec") or {}
-if {k: live[k] for k in desired if k in live} == desired:
-    raise SystemExit(0)
-print(json.dumps({
-    "metadata": {"resourceVersion": doc["metadata"]["resourceVersion"]},
-    "spec": desired,
-}))
-PYEOF
-      ;;
-  esac
+  jq -c --slurpfile desired "$SPEC_PAYLOAD" '
+    ($desired[0].spec // {}) as $des
+    | if ((.spec // {}) | with_entries(.key as $k | select($des | has($k)))) == $des
+      then empty
+      else {metadata: {resourceVersion: .metadata.resourceVersion},
+            spec: $des}
+      end' "$1"
 }
 
 # Converges the live object by value. Returns 0 when the object exists (at
@@ -184,7 +162,6 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
   : "${SPEC_PAYLOAD:?SPEC_PAYLOAD is required}"
 
   require_oc "cannot configure $OBJECT_NAME"
-  select_json_tool "cannot configure $OBJECT_NAME"
 
   workdir=$(mktemp -d) || exit 1
   trap 'rm -rf "$workdir"' EXIT

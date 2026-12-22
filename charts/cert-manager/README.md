@@ -134,12 +134,11 @@ apart).
 **The bundle is merged, never replaced.** The hook classifies every PEM block in the existing bundle: a block belongs to
 this chart when it byte-equals the Secret's current `tls.crt`, or when its base64 payload is listed in the
 `trust-ca-history` annotation on the bundle — an annotation that is replaced, not appended to, on every hook run with
-the payload that run installed (payloads rather than hashes, because `jq` has no hash function and the mechanics must
-run under either `jq` or `python3`). The hook maintains exactly one of its own entries: the previously recorded block
-that is no longer current is pruned, so repeated CA replacements do not accumulate. Foreign blocks are never removed or
-reordered, and content the hook cannot fully parse as PEM certificates plus whitespace (mismatched PEM markers,
-unrecognized non-PEM regions, or non-empty content holding zero PEM blocks such as whitespace) stops the hook instead of
-being modified.
+the payload that run installed (payloads rather than hashes, because `jq` has no hash function). The hook maintains
+exactly one of its own entries: the previously recorded block that is no longer current is pruned, so repeated CA
+replacements do not accumulate. Foreign blocks are never removed or reordered, and content the hook cannot fully parse
+as PEM certificates plus whitespace (mismatched PEM markers, unrecognized non-PEM regions, or non-empty content holding
+zero PEM blocks such as whitespace) stops the hook instead of being modified.
 
 **Foreign references stop the hook.** When the Proxy's `spec.trustedCA` already names any other ConfigMap, the set hook
 refuses to overwrite it — point `trustedCA` at `user-ca-bundle` or unset it manually, then re-run. When it already names
@@ -277,11 +276,12 @@ in, so installing this chart does not replace platform certs.
 The platform references are written by hook Jobs, not release-owned manifests: `IngressController/default` and
 `APIServer/cluster` exist on every OpenShift cluster, so manifesting them from a chart makes plain `helm install` reject
 the release on the ownership preflight (and any adopt-then-delete path a GitOps tool might take would delete platform
-objects on uninstall). Each hook Job is gated on its `managed` flag, runs as a `post-install,post-upgrade` hook, and
-holds a narrow, resourceName-scoped grant — get/patch on exactly `IngressController/default` (Role in
-`openshift-ingress-operator`) for the router mode, and get/patch on exactly `APIServer/cluster` for the API mode. The
-reference write is a read-modify-write merge patch carrying the live `metadata.resourceVersion`, so a concurrent
-modification is rejected with HTTP 409 and retried (5 attempts, 2s apart) rather than clobbering.
+objects on uninstall). Each hook Job is gated on its `managed` flag, runs as a `post-install,post-upgrade` hook, runs on
+the shared `global.toolsImage` (which must carry `oc` and `jq`), and holds a narrow, resourceName-scoped grant —
+get/patch on exactly `IngressController/default` (Role in `openshift-ingress-operator`) for the router mode, and
+get/patch on exactly `APIServer/cluster` for the API mode. The reference write is a read-modify-write merge patch
+carrying the live `metadata.resourceVersion`, so a concurrent modification is rejected with HTTP 409 and retried (5
+attempts, 2s apart) rather than clobbering.
 
 The hooks fail closed on foreign references instead of overwriting another owner's configuration:
 

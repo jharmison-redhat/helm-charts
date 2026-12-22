@@ -18,7 +18,6 @@ source "${BASH_SOURCE[0]%/*}/hook-preamble.sh"
 export PROOF_ANNOTATION="${PROOF_ANNOTATION:-openshift-ai/chart-created}"
 
 require_oc "cannot walk back $OBJECT_NAME"
-select_json_tool "cannot walk back $OBJECT_NAME"
 
 workdir=$(mktemp -d) || exit 1
 trap 'rm -rf "$workdir"' EXIT
@@ -34,23 +33,8 @@ if ! oc get "$RESOURCE" -n "$OBJECT_NAMESPACE" -o json \
   exit 1
 fi
 
-case "$JSON_TOOL" in
-  jq)
-    proof=$(jq -r --arg ann "$PROOF_ANNOTATION" \
-      '(.metadata.annotations[$ann] // "")' "$workdir/object.json")
-    ;;
-  python3)
-    proof=$(python3 - "$workdir/object.json" <<'PYEOF'
-import json, os, sys
-
-with open(sys.argv[1]) as f:
-    doc = json.load(f)
-ann = os.environ["PROOF_ANNOTATION"]
-print((doc.get("metadata", {}).get("annotations") or {}).get(ann, ""))
-PYEOF
-)
-    ;;
-esac
+proof=$(jq -r --arg ann "$PROOF_ANNOTATION" \
+  '(.metadata.annotations[$ann] // "")' "$workdir/object.json")
 
 if [ "$proof" != "true" ]; then
   echo "Leaving $OBJECT_NAME in place: no ${PROOF_ANNOTATION} proof annotation records the chart as its creator"

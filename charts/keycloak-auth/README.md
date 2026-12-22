@@ -74,7 +74,7 @@ Real defaults live in `values.yaml` and are overridable by the consumer. Notable
 - `global.wildcardDomain` — wildcard domain under which the Keycloak instance is exposed (default:
   `apps.cluster.example.com`)
 - `global.toolsImage` — image for the hook Job containers (kubeadmin removal and OAuth identity provider upsert/remove;
-  requires the `oc` CLI plus jq or python3) (default: the in-cluster OpenShift tools image)
+  requires the `oc` CLI and `jq`) (default: the in-cluster OpenShift tools image)
 - `global.oidc.realm` / `global.oidc.clientId` / `global.oidc.secret` — the OIDC issuer realm, client identity, and
   client secret (defaults: `sso`, `ocp-idp`, empty). The realm must match a `realms` map key and the client ID a client
   name in the `keycloak` chart; setting the realm to a name with no matching realm makes the issuer point at a realm

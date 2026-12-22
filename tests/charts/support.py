@@ -157,9 +157,9 @@ class FakeOcScriptFixture(ChartFixture):
     """Executes rendered hook scripts against a fake ``oc`` binary.
 
     Each run gets a restricted PATH built solely from symlinks in an
-    isolated bin directory (the configured tools, python3 when requested,
-    and the fake oc), so no ambient host tool or real oc can be reached.
-    The child environment is an explicit minimal set — no parent variables
+    isolated bin directory (the configured tools, jq when requested, and
+    the fake oc), so no ambient host tool or real oc can be reached. The
+    child environment is an explicit minimal set — no parent variables
     are inherited.
 
     Override points: ``work_prefix``, ``bin_tools``, ``fake_oc_script``
@@ -180,17 +180,17 @@ class FakeOcScriptFixture(ChartFixture):
         self.work = tempfile.mkdtemp(prefix=self.work_prefix)
         self.addCleanup(shutil.rmtree, self.work)
 
-    def build_bin_dir(self, include_python=True, include_oc=True):
+    def build_bin_dir(self, include_jq=True, include_oc=True):
         bin_dir = os.path.join(self.work, "bin")
         os.makedirs(bin_dir, exist_ok=True)
         for name in os.listdir(bin_dir):
             os.unlink(os.path.join(bin_dir, name))
         tools = list(self.bin_tools)
-        if include_python:
+        if include_jq:
             self.assertTrue(
-                shutil.which("python3"),
-                "python3 requested but not available on the host")
-            tools.append("python3")
+                shutil.which("jq"),
+                "jq requested but not available on the host")
+            tools.append("jq")
         for tool in tools:
             os.symlink(shutil.which(tool), os.path.join(bin_dir, tool))
         if include_oc:
@@ -253,9 +253,10 @@ class FakeOcScriptFixture(ChartFixture):
         """Capability-specific entries merged into the child environment."""
         return {}
 
-    def run_script(self, script_name, canned_doc=None, include_python=True):
-        # Single tool path for the smoke set: python3-only restricted PATH.
-        bin_dir = self.build_bin_dir(include_python=include_python)
+    def run_script(self, script_name, canned_doc=None, include_jq=True):
+        # Single tool path for the smoke set: jq-only restricted PATH (no
+        # python3 the scripts could fall back to).
+        bin_dir = self.build_bin_dir(include_jq=include_jq)
         self.stage_scripts()
         if canned_doc is None:
             canned_doc = self.canned_doc()

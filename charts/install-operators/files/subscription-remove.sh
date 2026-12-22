@@ -14,7 +14,6 @@ DESIRED_FILE="${DESIRED_FILE:-/mnt/subscription.json}"
 PROOF_ANNOTATION="install-operators/proof"
 
 require_oc "cannot remove the operator Subscription"
-select_json_tool "cannot read the Subscription's proof annotation"
 
 export PROOF_ANNOTATION DESIRED_FILE
 if [ ! -f "$DESIRED_FILE" ]; then
@@ -22,27 +21,9 @@ if [ ! -f "$DESIRED_FILE" ]; then
   exit 1
 fi
 
-case "$JSON_TOOL" in
-  jq)
-    desired_field() { jq -r --arg field "$1" '.[$field]' "$DESIRED_FILE"; }
-    proof_annotation() { jq -r --arg ann "$PROOF_ANNOTATION" \
-      '.metadata.annotations[$ann] // ""' "$1"; }
-    ;;
-  python3)
-    desired_field() {
-      python3 -c 'import json, os, sys
-
-print(json.load(open(os.environ["DESIRED_FILE"]))[sys.argv[1]])' "$1"
-    }
-    proof_annotation() {
-      python3 -c 'import json, sys
-
-doc = json.load(open(sys.argv[1]))
-print(doc.get("metadata", {}).get("annotations", {}).get(sys.argv[2], ""))' \
-        "$1" "$PROOF_ANNOTATION"
-    }
-    ;;
-esac
+desired_field() { jq -r --arg field "$1" '.[$field]' "$DESIRED_FILE"; }
+proof_annotation() { jq -r --arg ann "$PROOF_ANNOTATION" \
+  '.metadata.annotations[$ann] // ""' "$1"; }
 
 name=$(desired_field "name")
 namespace=$(desired_field "namespace")

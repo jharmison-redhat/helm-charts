@@ -5,15 +5,16 @@ and with it enabled the hook pair renders and the autoscaler owns the
 MachineSet replica counts), the resourceName-scoped hook RBAC with the one
 documented unscoped `create` grant, the namespace pinning, one
 representative render-failure trap, the hook-script smoke set (one
-happy-path run per script plus the chart's fail-closed no-tool check), and
+happy-path run per script plus the chart's missing-jq check), and
 the guard-without-pin hook contract.
 
 Render tests run the chart through ``helm template`` (the chart has no
 dependencies). The script smoke runs execute the rendered hook scripts
 against a fake ``oc`` on a restricted PATH built entirely from symlinks, so
-neither a real ``oc`` nor the test host's ambient tools (jq included) can
-leak into the run. Hook-script state-machine behavior (retries, foreign-
-value STOP, walk-back) is proven by live deploys, not here.
+neither a real ``oc`` nor the test host's ambient tools can leak into the
+run — host jq is symlinked in as the scripts' only JSON tool. Hook-script
+state-machine behavior (retries, foreign-value STOP, walk-back) is proven
+by live deploys, not here.
 """
 
 import copy
@@ -221,8 +222,8 @@ class FakeOcScriptFixture(ChartFixture, support.FakeOcScriptFixture):
             "spec": FOREIGN_SPEC if spec is None else spec,
         }
 
-    def run_script(self, script_name, doc=None, include_python=True):
-        bin_dir = self.build_bin_dir(include_python=include_python)
+    def run_script(self, script_name, doc=None, include_jq=True):
+        bin_dir = self.build_bin_dir(include_jq=include_jq)
         self.stage_scripts()
         with open(os.path.join(self.work, "autoscaler.json"), "w") as f:
             f.write(json.dumps(self.config))
@@ -243,8 +244,8 @@ class FakeOcScriptFixture(ChartFixture, support.FakeOcScriptFixture):
 
 class HookScriptSmokeTests(FakeOcScriptFixture):
     """Policy smoke set for the rendered hook scripts: one happy-path run
-    per script on the python3-only tool path plus the chart's fail-closed
-    no-tool check. The state-machine behavior (retries, foreign-value STOP,
+    per script on the jq-only tool path plus the chart's missing-jq
+    check. The state-machine behavior (retries, foreign-value STOP,
     walk-back) is proven by live deploys, not here."""
 
     def test_set_success_records_priors_and_sets_values(self):
@@ -299,15 +300,14 @@ class HookScriptSmokeTests(FakeOcScriptFixture):
         self.assertNotIn("maxNodesTotal", patch["spec"])
         self.assertNotIn("cores", patch["spec"].get("resourceLimits", {}))
 
-    def test_missing_json_tool_fails_before_any_cluster_call(self):
-        # The chart's fail-closed no-tool check.
+    def test_missing_jq_fails_before_any_write(self):
+        # The chart's missing-jq check: the jq patch computation follows the
+        # conditional-write read, and the failure must surface before any
+        # patch.
         result = self.run_script("clusterautoscaler-set.sh",
-                                 include_python=False)
+                                 include_jq=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.patches(), [])
-        self.assertFalse(
-            os.path.exists(os.path.join(self.work, "commands.log")),
-            "oc must not be invoked when no JSON tool is available")
 
 
 if __name__ == "__main__":

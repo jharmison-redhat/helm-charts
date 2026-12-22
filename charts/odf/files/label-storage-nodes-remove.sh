@@ -19,7 +19,6 @@ PROOF_ANNOTATION="odf/label-proof"
 NODES_FILE="${NODES_FILE:-/app/nodes.txt}"
 
 require_oc "cannot walk back the storage node labels"
-select_json_tool "cannot manipulate Node labels"
 
 if [ ! -s "$NODES_FILE" ]; then
   echo "ERROR: the node list is missing or empty at ${NODES_FILE}; the hook ConfigMap delivery is broken" >&2
@@ -46,44 +45,18 @@ trap 'rm -rf "$workdir"' EXIT
 # label is absent or was overwritten by a foreign value; nothing when there
 # is no proof.
 compute_unlabel_patch() {
-  case "$JSON_TOOL" in
-    jq)
-      jq -c --arg key "$LABEL_KEY" --arg ann "$PROOF_ANNOTATION" '
-        ((.metadata.annotations // {})[$ann] // "") as $proof
-        | (try (.metadata.labels[$key]) catch null) as $label
-        | if $proof != "true" then empty
-          elif $label == "" then
-            {metadata: {resourceVersion: .metadata.resourceVersion,
-                        labels: {($key): null},
-                        annotations: {($ann): null}}}
-          else
-            {metadata: {resourceVersion: .metadata.resourceVersion,
-                        annotations: {($ann): null}}}
-          end' "$1"
-      ;;
-    python3)
-      python3 - "$1" <<'PYEOF'
-import json, os, sys
-
-with open(sys.argv[1]) as f:
-    doc = json.load(f)
-key = os.environ["LABEL_KEY"]
-ann = os.environ["PROOF_ANNOTATION"]
-
-proof = (doc.get("metadata", {}).get("annotations") or {}).get(ann)
-label = (doc.get("metadata", {}).get("labels") or {}).get(key)
-if proof != "true":
-    sys.exit(0)
-patch = {"metadata": {
-    "resourceVersion": doc["metadata"]["resourceVersion"],
-    "annotations": {ann: None},
-}}
-if label == "":
-    patch["metadata"]["labels"] = {key: None}
-print(json.dumps(patch))
-PYEOF
-      ;;
-  esac
+  jq -c --arg key "$LABEL_KEY" --arg ann "$PROOF_ANNOTATION" '
+    ((.metadata.annotations // {})[$ann] // "") as $proof
+    | (try (.metadata.labels[$key]) catch null) as $label
+    | if $proof != "true" then empty
+      elif $label == "" then
+        {metadata: {resourceVersion: .metadata.resourceVersion,
+                    labels: {($key): null},
+                    annotations: {($ann): null}}}
+      else
+        {metadata: {resourceVersion: .metadata.resourceVersion,
+                    annotations: {($ann): null}}}
+      end' "$1"
 }
 
 for node in "${nodes[@]}"; do

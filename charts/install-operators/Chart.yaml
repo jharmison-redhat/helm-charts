@@ -2,12 +2,12 @@ apiVersion: v2
 name: install-operators
 description: A chart to install Operators on OpenShift from OLM v0, including Manual InstallPlan approvals
 type: application
-version: 0.3.6
-appVersion: 0.3.6
+version: 0.4.0
+appVersion: 0.4.0
 
 dependencies:
   - name: common
     repository: oci://ghcr.io/jharmison-redhat/helm-charts
-    version: ">=0.1.0 <0.2.0"
+    version: ">=0.2.0 <0.3.0"
 annotations:
   license: ISC

@@ -60,7 +60,6 @@ export WAIT_TIMEOUT="${WAIT_TIMEOUT:-240}"
 POLL_INTERVAL="${POLL_INTERVAL:-5}"
 
 require_oc "cannot converge the operator configuration surfaces"
-select_json_tool "cannot converge the operator configuration surfaces"
 
 workdir=$(mktemp -d) || exit 1
 trap 'rm -rf "$workdir"' EXIT
@@ -132,72 +131,26 @@ wait_for_object() {
 # spec fields (adminGroups, allowedGroups) applied when either differs from
 # the desired payload, nothing when both already match.
 compute_auth_patch() {
-  case "$JSON_TOOL" in
-    jq)
-      jq -c --slurpfile desired "$AUTH_PATCH" '
-        ($desired[0].spec) as $des
-        | if ((.spec.adminGroups // []) == ($des.adminGroups // []))
-              and ((.spec.allowedGroups // []) == ($des.allowedGroups // [])) then empty
-          else {metadata: {resourceVersion: .metadata.resourceVersion},
-                spec: {adminGroups: $des.adminGroups,
-                       allowedGroups: $des.allowedGroups}}
-          end' "$1"
-      ;;
-    python3)
-      python3 - "$1" <<'PYEOF'
-import json, os, sys
-
-with open(sys.argv[1]) as f:
-    doc = json.load(f)
-with open(os.environ["AUTH_PATCH"]) as f:
-    desired = json.load(f)["spec"]
-
-live = doc.get("spec") or {}
-if ((live.get("adminGroups") or []) == (desired.get("adminGroups") or [])
-        and (live.get("allowedGroups") or []) == (desired.get("allowedGroups") or [])):
-    raise SystemExit(0)
-print(json.dumps({
-    "metadata": {"resourceVersion": doc["metadata"]["resourceVersion"]},
-    "spec": {"adminGroups": desired.get("adminGroups"),
-             "allowedGroups": desired.get("allowedGroups")},
-}))
-PYEOF
-      ;;
-  esac
+  jq -c --slurpfile desired "$AUTH_PATCH" '
+    ($desired[0].spec) as $des
+    | if ((.spec.adminGroups // []) == ($des.adminGroups // []))
+          and ((.spec.allowedGroups // []) == ($des.allowedGroups // [])) then empty
+      else {metadata: {resourceVersion: .metadata.resourceVersion},
+            spec: {adminGroups: $des.adminGroups,
+                   allowedGroups: $des.allowedGroups}}
+      end' "$1"
 }
 
 # Computes the segment-key merge patch from the live ConfigMap JSON in $1:
 # the managed data key (segmentKeyEnabled) applied when it differs from the
 # desired payload, nothing when it already matches.
 compute_segment_patch() {
-  case "$JSON_TOOL" in
-    jq)
-      jq -c --slurpfile desired "$SEGMENT_PATCH" '
-        ($desired[0].data.segmentKeyEnabled) as $des
-        | if ((.data.segmentKeyEnabled // "") == $des) then empty
-          else {metadata: {resourceVersion: .metadata.resourceVersion},
-                data: {segmentKeyEnabled: $des}}
-          end' "$1"
-      ;;
-    python3)
-      python3 - "$1" <<'PYEOF'
-import json, os, sys
-
-with open(sys.argv[1]) as f:
-    doc = json.load(f)
-with open(os.environ["SEGMENT_PATCH"]) as f:
-    desired = json.load(f)["data"]["segmentKeyEnabled"]
-
-live = (doc.get("data") or {}).get("segmentKeyEnabled", "")
-if live == desired:
-    raise SystemExit(0)
-print(json.dumps({
-    "metadata": {"resourceVersion": doc["metadata"]["resourceVersion"]},
-    "data": {"segmentKeyEnabled": desired},
-}))
-PYEOF
-      ;;
-  esac
+  jq -c --slurpfile desired "$SEGMENT_PATCH" '
+    ($desired[0].data.segmentKeyEnabled) as $des
+    | if ((.data.segmentKeyEnabled // "") == $des) then empty
+      else {metadata: {resourceVersion: .metadata.resourceVersion},
+            data: {segmentKeyEnabled: $des}}
+      end' "$1"
 }
 
 # Computes the DSCInitialization merge patch from the live object JSON in $1:
@@ -208,35 +161,13 @@ PYEOF
 # patched (the merge patch itself preserves unmanaged live fields; an
 # explicit null in the desired payload removes a field).
 compute_dsci_patch() {
-  case "$JSON_TOOL" in
-    jq)
-      jq -c --slurpfile desired "$DSCI_PATCH" '
-        ($desired[0].spec // {}) as $des
-        | if ((.spec // {}) | with_entries(.key as $k | select($des | has($k)))) == $des
-          then empty
-          else {metadata: {resourceVersion: .metadata.resourceVersion},
-                spec: $des}
-          end' "$1"
-      ;;
-    python3)
-      python3 - "$1" <<'PYEOF'
-import json, os, sys
-
-with open(sys.argv[1]) as f:
-    doc = json.load(f)
-with open(os.environ["DSCI_PATCH"]) as f:
-    desired = json.load(f).get("spec") or {}
-
-live = doc.get("spec") or {}
-if {k: live[k] for k in desired if k in live} == desired:
-    raise SystemExit(0)
-print(json.dumps({
-    "metadata": {"resourceVersion": doc["metadata"]["resourceVersion"]},
-    "spec": desired,
-}))
-PYEOF
-      ;;
-  esac
+  jq -c --slurpfile desired "$DSCI_PATCH" '
+    ($desired[0].spec // {}) as $des
+    | if ((.spec // {}) | with_entries(.key as $k | select($des | has($k)))) == $des
+      then empty
+      else {metadata: {resourceVersion: .metadata.resourceVersion},
+            spec: $des}
+      end' "$1"
 }
 
 # Computes the WVA saturation-scaling merge patch from the live ConfigMap
@@ -246,35 +177,13 @@ PYEOF
 # operator or a user set are neither matched nor patched (the merge patch
 # itself preserves unmanaged live keys).
 compute_wva_patch() {
-  case "$JSON_TOOL" in
-    jq)
-      jq -c --slurpfile desired "$WVA_PATCH" '
-        ($desired[0].data // {}) as $des
-        | if ((.data // {}) | with_entries(.key as $k | select($des | has($k)))) == $des
-          then empty
-          else {metadata: {resourceVersion: .metadata.resourceVersion},
-                data: $des}
-          end' "$1"
-      ;;
-    python3)
-      python3 - "$1" <<'PYEOF'
-import json, os, sys
-
-with open(sys.argv[1]) as f:
-    doc = json.load(f)
-with open(os.environ["WVA_PATCH"]) as f:
-    desired = json.load(f).get("data") or {}
-
-live = doc.get("data") or {}
-if {k: live[k] for k in desired if k in live} == desired:
-    raise SystemExit(0)
-print(json.dumps({
-    "metadata": {"resourceVersion": doc["metadata"]["resourceVersion"]},
-    "data": desired,
-}))
-PYEOF
-      ;;
-  esac
+  jq -c --slurpfile desired "$WVA_PATCH" '
+    ($desired[0].data // {}) as $des
+    | if ((.data // {}) | with_entries(.key as $k | select($des | has($k)))) == $des
+      then empty
+      else {metadata: {resourceVersion: .metadata.resourceVersion},
+            data: $des}
+      end' "$1"
 }
 
 converge_object() {

@@ -2,7 +2,7 @@
 every hook surface off, the platform OAuth object is never owned, the
 opt-in kubeadmin-removal and configured OIDC/logout-redirect surfaces
 render with resourceName-scoped RBAC, and the hook-script smoke set (one
-happy-path run per script plus the chart's fail-closed no-tool check).
+happy-path run per script plus the chart's missing-jq check).
 
 Render tests run the chart through ``helm template`` with its ``common``
 library dependency staged from the working tree, so no registry access is
@@ -230,7 +230,7 @@ class FakeOcScriptFixture(ChartFixture, support.FakeOcScriptFixture):
 
 class OAuthIdpScriptTests(FakeOcScriptFixture):
     """Smoke set for the rendered OAuth hook scripts: one happy-path run
-    per script plus the chart's fail-closed no-tool check."""
+    per script plus the chart's missing-jq check."""
 
     get_file_name = "oauth.json"
 
@@ -294,22 +294,21 @@ class OAuthIdpScriptTests(FakeOcScriptFixture):
             "spec": {"identityProviders": [self.other_idp]},
         })
 
-    def test_missing_json_tool_fails_before_any_cluster_call(self):
-        # The chart's fail-closed no-tool check.
+    def test_missing_jq_fails_before_any_write(self):
+        # The chart's missing-jq check: the jq patch computation follows the
+        # conditional-write read, and the failure must surface before any
+        # patch.
         result = self.run_script("oauth-idp-upsert.sh",
                                  self.oauth_doc([self.other_idp]),
-                                 include_python=False)
+                                 include_jq=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.patches(), [])
-        self.assertFalse(
-            os.path.exists(os.path.join(self.work, "commands.log")),
-            "oc must not be invoked when no JSON tool is available")
 
 
 class LogoutRedirectScriptTests(FakeOcScriptFixture):
     """Happy-path smoke for the rendered logout-redirect hook scripts: one
     run per script against a fake oc serving a canned Console object (the
-    chart's fail-closed no-tool check lives in OAuthIdpScriptTests)."""
+    chart's missing-jq check lives in OAuthIdpScriptTests)."""
 
     get_file_name = "console.json"
 

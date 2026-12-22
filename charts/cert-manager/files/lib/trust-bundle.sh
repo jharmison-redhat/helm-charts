@@ -53,118 +53,23 @@ def pem_guard($obj; $tail; $fatal_empty):
   | $have;
 '
 
-# Python counterpart of the jq definitions, exec'd by the hooks' python3
-# heredocs (the lib exports it; the heredocs read it from the environment).
-TRUST_PEM_PY='
-import re
-import sys
-
-_PEM_RE = re.compile(
-    r"-----BEGIN CERTIFICATE-----\r?\n.*?-----END CERTIFICATE-----\r?\n?",
-    re.S)
-
-
-def pem_blocks(raw):
-    """The recognized PEM CERTIFICATE blocks in raw, verbatim, in order."""
-    return [m.group(0) for m in _PEM_RE.finditer(raw)]
-
-
-def pem_term(block):
-    """Restores a missing final newline so blocks never fuse."""
-    return block if block.endswith("\n") else block + "\n"
-
-
-def pem_leftover(raw):
-    """The text raw carries outside its recognized blocks."""
-    return _PEM_RE.sub("", raw)
-
-
-def pem_parse(raw):
-    """Decomposes raw into newline-terminated PEM blocks.
-
-    Raises ValueError carrying the failure reason ("markers", "regions",
-    or "empty") when raw is not entirely recognized blocks plus
-    inter-block whitespace."""
-    if (raw.count("-----BEGIN CERTIFICATE-----")
-            != raw.count("-----END CERTIFICATE-----")):
-        raise ValueError("markers")
-    if pem_leftover(raw).strip():
-        raise ValueError("regions")
-    blocks = [pem_term(m.group(0)) for m in _PEM_RE.finditer(raw)]
-    if raw and not blocks:
-        raise ValueError("empty")
-    return blocks
-
-
-def pem_fail(obj, tail, reason):
-    """Writes the object-specific unparseable-content diagnostic to stderr
-    and exits 4, the fail-closed compute-failure contract of the hook
-    scripts."""
-    detail = {
-        "markers": "contains mismatched PEM block markers — refusing to "
-                   "modify unparseable trust content",
-        "regions": "holds unrecognized non-PEM regions that a rewrite would "
-                   "drop — refusing to modify unparseable trust content",
-        "empty": "holds no PEM certificates (whitespace or a foreign "
-                 "format) — refusing to modify it",
-    }[reason]
-    sys.stderr.write(f"{obj} {detail}; {tail}\n")
-    sys.exit(4)
-'
-export TRUST_PEM_PY
-
 # Prints the canonical (LF, newline-terminated) first PEM certificate block
 # from the Secret JSON in $1; prints nothing when tls.crt is absent or
 # carries no certificate, and fails when the value is not decodable base64.
 # A CRLF-encoded tls.crt is accepted and canonicalized.
 secret_cert_block() {
-  case "$JSON_TOOL" in
-    jq)
-      jq -r --arg key "$SECRET_KEY" '
-        (.data[$key] // "") as $b64
-        | if $b64 == "" then ""
-          else ($b64 | @base64d) as $pem
-          | ([$pem | scan("-----BEGIN CERTIFICATE-----\\r?\\n[\\s\\S]*?-----END CERTIFICATE-----")][0] // "")
-          | gsub("\\r\\n"; "\n")
-          | if endswith("\n") then . else . + "\n" end
-          end' "$1"
-      ;;
-    python3)
-      python3 - "$1" <<'PYEOF'
-import base64, json, os, re, sys
-
-with open(sys.argv[1]) as f:
-    doc = json.load(f)
-b64 = (doc.get("data") or {}).get(os.environ["SECRET_KEY"]) or ""
-if b64:
-    pem = base64.b64decode(b64).decode("utf-8", "replace")
-    match = re.search(r"-----BEGIN CERTIFICATE-----\r?\n"
-                      r".*?-----END CERTIFICATE-----", pem, re.S)
-    if match:
-        block = match.group(0).replace("\r\n", "\n")
-        if not block.endswith("\n"):
-            block += "\n"
-        sys.stdout.write(block)
-PYEOF
-      ;;
-  esac
+  jq -r --arg key "$SECRET_KEY" '
+    (.data[$key] // "") as $b64
+    | if $b64 == "" then ""
+      else ($b64 | @base64d) as $pem
+      | ([$pem | scan("-----BEGIN CERTIFICATE-----\\r?\\n[\\s\\S]*?-----END CERTIFICATE-----")][0] // "")
+      | gsub("\\r\\n"; "\n")
+      | if endswith("\n") then . else . + "\n" end
+      end' "$1"
 }
 
 # Prints spec.trustedCA.name from the live Proxy object JSON in $1; an
 # absent, null, or empty field prints an empty string (unset).
 proxy_reference() {
-  case "$JSON_TOOL" in
-    jq)
-      jq -r '.spec.trustedCA.name // ""' "$1"
-      ;;
-    python3)
-      python3 - "$1" <<'PYEOF'
-import json, sys
-
-with open(sys.argv[1]) as f:
-    doc = json.load(f)
-print((((doc.get("spec") or {}).get("trustedCA") or {}).get("name")) or "")
-PYEOF
-      ;;
-  esac
+  jq -r '.spec.trustedCA.name // ""' "$1"
 }

@@ -10,9 +10,9 @@ Render tests run the chart through ``helm template`` (the chart has no
 dependencies). Per the repo's unit-test policy the script-execution layer is
 a minimal smoke set: happy-path runs of the rendered hook scripts (namespace
 ensure, subscription set and remove, installplan approve, CSV readiness
-wait) plus one fail-closed no-tool check per tool path, each against a
-fake ``oc`` on a restricted PATH built entirely
-from symlinks, so neither a real ``oc`` nor the test host's ambient tools
+wait) plus one missing-jq check, each against a fake ``oc`` on a restricted
+PATH built entirely from symlinks (host jq symlinked in as the scripts' only
+JSON tool), so neither a real ``oc`` nor the test host's ambient tools
 can leak into the run. Hook-script state-machine behavior (409 retries,
 foreign-value STOP, walk-back, concurrency races) is proven by live-cluster
 deploys, not fixtures.
@@ -227,9 +227,9 @@ class FakeOcScriptFixture(ChartFixture, support.FakeOcScriptFixture):
                          "ensure-operator-namespaces")
 
     def run_script(self, script_name, scripts, canned_doc=None,
-                   include_python=True, extra_env=None):
-        # Single tool path for the smoke set: python3-only restricted PATH.
-        bin_dir = self.build_bin_dir(include_python=include_python)
+                   include_jq=True, extra_env=None):
+        # Single tool path for the smoke set: jq-only restricted PATH.
+        bin_dir = self.build_bin_dir(include_jq=include_jq)
         self.stage_scripts(scripts)
         self.clear_run_state("created.json")
         if canned_doc is not None:
@@ -285,14 +285,15 @@ class EnsureNamespacesScriptTests(FakeOcScriptFixture):
             manifest["metadata"]["annotations"][PROOF_ANNOTATION], "true")
         self.assertEqual(self.patches(), [])
 
-    def test_missing_json_tool_fails_before_any_cluster_call(self):
-        # The chart's fail-closed no-tool check.
+    def test_missing_jq_fails_before_any_cluster_call(self):
+        # The chart's missing-jq check: the entry count is read with jq
+        # before any cluster call, so the failure surfaces first.
         result = self.run_script("ensure-namespaces.sh", self.scripts,
-                                 include_python=False)
+                                 include_jq=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(
             os.path.exists(os.path.join(self.work, "commands.log")),
-            "oc must not be invoked when no JSON tool is available")
+            "oc must not be invoked when jq is unavailable")
 
 
 class SubscriptionScriptTests(FakeOcScriptFixture):
@@ -404,16 +405,14 @@ class InstallPlanApprovalScriptTests(FakeOcScriptFixture):
 class WaitInstalledScriptTests(FakeOcScriptFixture):
     """Happy-path smoke for the rendered CSV readiness-wait hook script:
     the explicit-CSV primary path (approveCSVs) exiting 0 once every CSV
-    reports Succeeded, against a fake oc on a jq-equipped restricted PATH
-    (jq is the script's only JSON tool — no python3 path), plus the
-    fail-closed no-tool check. The script polls unbounded by design —
-    helm's --timeout backstop is what terminates a stuck install — so the
-    no-tool check bounds the observation with timeout(1): with no oc on
-    PATH the script must still be looping, loudly, with no silent
-    success."""
+    reports Succeeded, against a fake oc on the jq-only restricted PATH
+    (jq is the scripts' only JSON tool chart-wide), plus the fail-closed
+    no-oc check. The script polls unbounded by design — helm's --timeout
+    backstop is what terminates a stuck install — so the no-oc check
+    bounds the observation with timeout(1): with no oc on PATH the script
+    must still be looping, loudly, with no silent success."""
 
     get_file_name = "csv.json"
-    bin_tools = support.FakeOcScriptFixture.bin_tools + ["jq"]
 
     def canned_csv(self):
         return {
@@ -425,8 +424,7 @@ class WaitInstalledScriptTests(FakeOcScriptFixture):
 
     def run_wait(self, values, canned_doc=None, include_oc=True,
                  bounded_seconds=None):
-        bin_dir = self.build_bin_dir(include_python=False,
-                                     include_oc=include_oc)
+        bin_dir = self.build_bin_dir(include_oc=include_oc)
         cm = self.pick(
             self.by_kind(self.render(values)), "ConfigMap",
             "wait-installed-test-operator-script", namespace="test-operators")
@@ -467,7 +465,7 @@ class WaitInstalledScriptTests(FakeOcScriptFixture):
         self.assertEqual(self.patches(), [])
 
     def test_no_oc_fails_closed(self):
-        # The chart's fail-closed no-tool check, under the unbounded poll:
+        # The chart's fail-closed no-oc check, under the unbounded poll:
         # with no oc on PATH the script cannot converge and never exits on
         # its own — helm's --timeout is the backstop that surfaces a stuck
         # install. timeout(1) bounds the observation: the script must still

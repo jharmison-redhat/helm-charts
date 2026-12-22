@@ -5,12 +5,12 @@ description: >
   A helm chart to deploy cert-manager, manage ClusterIssuers, and manage
   certificates for cluster services like the Router
 type: application
-version: 0.3.6
-appVersion: 0.3.6
+version: 0.4.0
+appVersion: 0.4.0
 
 dependencies:
   - name: common
     repository: oci://ghcr.io/jharmison-redhat/helm-charts
-    version: ">=0.1.0 <0.2.0"
+    version: ">=0.2.0 <0.3.0"
 annotations:
   license: ISC

@@ -17,41 +17,19 @@ OAUTH="oauths.config.openshift.io/cluster"
 : "${IDP_NAME:?IDP_NAME must be set}"
 
 require_oc "cannot remove the OAuth identity provider"
-select_json_tool "cannot manipulate the identityProviders list"
 
 # Reads the live OAuth object JSON from $1 and prints the merge patch
 # carrying the current resourceVersion and the list without the named entry;
 # prints nothing when the named entry is already absent.
 compute_patch() {
-  case "$JSON_TOOL" in
-    jq)
-      jq -c --arg name "$IDP_NAME" '
-        . as $doc
-        | ($doc.spec.identityProviders // []) as $have
-        | ([$have[] | select(.name != $name)]) as $want
-        | if ($want | length) == ($have | length) then empty
-          else {metadata: {resourceVersion: $doc.metadata.resourceVersion},
-                spec: {identityProviders: $want}}
-          end' "$1"
-      ;;
-    python3)
-      python3 - "$IDP_NAME" "$1" <<'PYEOF'
-import json, sys
-
-name, oauth_file = sys.argv[1], sys.argv[2]
-with open(oauth_file) as f:
-    doc = json.load(f)
-have = doc.get("spec", {}).get("identityProviders") or []
-want = [p for p in have if p.get("name") != name]
-if len(want) == len(have):
-    sys.exit(0)
-print(json.dumps({
-    "metadata": {"resourceVersion": doc["metadata"]["resourceVersion"]},
-    "spec": {"identityProviders": want},
-}))
-PYEOF
-      ;;
-  esac
+  jq -c --arg name "$IDP_NAME" '
+    . as $doc
+    | ($doc.spec.identityProviders // []) as $have
+    | ([$have[] | select(.name != $name)]) as $want
+    | if ($want | length) == ($have | length) then empty
+      else {metadata: {resourceVersion: $doc.metadata.resourceVersion},
+            spec: {identityProviders: $want}}
+      end' "$1"
 }
 
 write_rc=0

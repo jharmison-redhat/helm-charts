@@ -9,7 +9,7 @@ global:
   wildcardDomain: apps.cluster.example.com
 
   # Image for the hook Job containers (kubeadmin removal and OAuth identity
-  # provider upsert/remove — requires the `oc` CLI plus jq or python3)
+  # provider upsert/remove — requires the `oc` CLI and `jq`)
   toolsImage: image-registry.openshift-image-registry.svc:5000/openshift/tools:latest
 
   # Single-source OIDC settings shared with the keycloak chart through
