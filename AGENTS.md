@@ -80,6 +80,14 @@ Source parity is not a goal — the contract is correct behavior under normal He
   release manifest behind an opt-in flag (e.g. postgres-cluster's `createNamespace`), where the uninstall cascade
   removes only the chart's own resources; the flag must require an explicit namespace and must never target the shared
   release namespace.
+- Hook Jobs live in the natural home of the component they serve — keycloak-related jobs in the keycloak namespace,
+  cert-manager jobs in cert-manager's, product-surface jobs in the product's canonical namespaces
+  (`redhat-ods-applications`) — never piled into a composite release's namespace by default. Placement is
+  chart-determined (a pinned namespace or a chart-default namespace value), never re-homed by umbrella wiring; no
+  namespace exists just to hold hooks. maas-models is the documented exception: its tenant-config hook renders into
+  `.Release.Namespace`, and its README recommends releasing into `redhat-ods-applications` so the placement lands in
+  that canonical namespace. The release namespace remains the fallback for surfaces with no natural component home
+  (e.g. install-operators' ensure-namespaces, which converges cluster-scoped Namespace objects).
 - Hook Jobs run with the charts' shared tools image under a guard-without-pin securityContext (container-level
   `runAsNonRoot`, no privilege escalation, ALL capabilities dropped, RuntimeDefault seccomp): restricted SCCs assign the
   namespace's range UID to UID-less pods, so hardened namespaces work. The `default` namespace is excluded — charts
